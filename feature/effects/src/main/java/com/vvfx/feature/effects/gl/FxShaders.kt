@@ -1,7 +1,8 @@
 package com.vvfx.feature.effects.gl
 
 /**
- * GLSL ES 1.00 sources for every FX pass. ES 1.00 is accepted by both GLES 2 and GLES 3 contexts,
+ * GLSL ES 1.00 sources for every FX pass. Effect passes keep the input's alpha so they work both
+ * on the opaque main frame and on transparent overlay layers. ES 1.00 is accepted by both GLES 2 and GLES 3 contexts,
  * which matters because Media3 picks the context version per device.
  *
  * Conventions: `vUv` is (0,0) at the bottom-left of the frame; `uTex` is the pass input.
@@ -40,11 +41,8 @@ void main() {
 }
 """
 
-    /**
-     * Clip transform + primary grade + LUT + fade. The transform is applied by inverse mapping:
-     * `uInv` maps an output pixel (centred coordinates) to the source pixel it shows.
-     */
-    const val GRADE = HEADER + """
+    /** Primary grade + LUT, shared by the main-clip pass and the overlay pass. */
+    private const val GRADE_FUNCTIONS = """
 uniform vec2 uSize;
 uniform mat3 uInv;
 uniform float uOpacity;
@@ -73,15 +71,7 @@ vec3 applyLut(vec3 c) {
   return mix(texture2D(uLut, uv0).rgb, texture2D(uLut, uv1).rgb, fb);
 }
 
-void main() {
-  vec2 p = (vUv - 0.5) * uSize;
-  vec2 s = (uInv * vec3(p, 1.0)).xy;
-  vec2 uv = s / uSize + 0.5;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
-    return;
-  }
-  vec3 c = texture2D(uTex, uv).rgb;
+vec3 gradeColor(vec3 c) {
   c *= uExposure;
   c *= uWb;
   c = c + uLift * (1.0 - c);
@@ -93,7 +83,89 @@ void main() {
   if (uLutMix > 0.0) {
     c = mix(c, applyLut(c), uLutMix);
   }
-  gl_FragColor = vec4(c * uOpacity, 1.0);
+  return c;
+}
+"""
+
+    /**
+     * Clip transform + primary grade + LUT + fade. The transform is applied by inverse mapping:
+     * `uInv` maps an output pixel (centred coordinates) to the source pixel it shows.
+     */
+    const val GRADE = HEADER + GRADE_FUNCTIONS + """
+void main() {
+  vec2 p = (vUv - 0.5) * uSize;
+  vec2 s = (uInv * vec3(p, 1.0)).xy;
+  vec2 uv = s / uSize + 0.5;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  gl_FragColor = vec4(gradeColor(texture2D(uTex, uv).rgb) * uOpacity, 1.0);
+}
+"""
+
+    /**
+     * Overlay video, step 1: samples the decoder's external texture, fits it into the canvas
+     * (`uFitHalf` is half its fitted size in pixels), applies its transform and grade, and writes
+     * it onto a transparent layer. Alpha is coverage only (antialiased over about one output pixel);
+     * outside the frame the edge colour is kept so later blurs do not pull in black.
+     * Opacity and the blend mode are applied by [BLEND].
+     */
+    const val PLACE_OES = """#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 vUv;
+uniform samplerExternalOES uTex;
+uniform mat4 uSt;
+uniform vec2 uFitHalf;
+uniform float uScale;
+""" + GRADE_FUNCTIONS + """
+void main() {
+  vec2 p = (vUv - 0.5) * uSize;
+  vec2 s = (uInv * vec3(p, 1.0)).xy;
+  vec2 uv = s / (2.0 * uFitHalf) + 0.5;
+  vec2 inside = (0.5 - abs(uv - 0.5)) * 2.0 * uFitHalf * uScale;
+  float coverage = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+  vec2 st = (uSt * vec4(clamp(uv, 0.0, 1.0), 0.0, 1.0)).xy;
+  gl_FragColor = vec4(gradeColor(texture2D(uTex, st).rgb), coverage);
+}
+"""
+
+    /**
+     * Overlay video, step 2: blends the layer (`uLayer`, straight alpha) over the frame below.
+     * `uMode` is [com.vvfx.core.model.BlendMode.ordinal].
+     */
+    const val BLEND = HEADER + """
+uniform sampler2D uLayer;
+uniform float uOpacity;
+uniform float uMode;
+
+vec3 softLight(vec3 b, vec3 s) {
+  vec3 d = mix(((16.0 * b - 12.0) * b + 4.0) * b, sqrt(b), step(0.25, b));
+  return mix(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b), step(0.5, s));
+}
+
+vec3 blendColor(vec3 b, vec3 s) {
+  if (uMode < 0.5) return s;
+  if (uMode < 1.5) return 1.0 - (1.0 - b) * (1.0 - s);
+  if (uMode < 2.5) return b * s;
+  if (uMode < 3.5) return mix(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));
+  if (uMode < 4.5) return min(b + s, 1.0);
+  if (uMode < 5.5) return max(b, s);
+  if (uMode < 6.5) return min(b, s);
+  if (uMode < 7.5) return abs(b - s);
+  return softLight(b, s);
+}
+
+void main() {
+  vec4 base = texture2D(uTex, vUv);
+  vec4 layer = texture2D(uLayer, vUv);
+  float a = clamp(layer.a * uOpacity, 0.0, 1.0);
+  vec3 r = blendColor(clamp(base.rgb, 0.0, 1.0), clamp(layer.rgb, 0.0, 1.0));
+  gl_FragColor = vec4(mix(base.rgb, r, a), base.a);
 }
 """
 
@@ -117,13 +189,14 @@ void main() {
 uniform vec2 uTexel;
 uniform float uAmount;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   vec3 n = texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb;
   vec3 s = texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb;
   vec3 e = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb;
   vec3 w = texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).rgb;
   vec3 blur = (n + s + e + w) * 0.25;
-  gl_FragColor = vec4(clamp(c + (c - blur) * uAmount * 2.0, 0.0, 1.0), 1.0);
+  gl_FragColor = vec4(clamp(c + (c - blur) * uAmount * 2.0, 0.0, 1.0), src.a);
 }
 """
 
@@ -133,11 +206,12 @@ uniform float uAmount;
 uniform float uRadius;
 uniform float uSoftness;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   vec2 aspect = vec2(uSize.x / uSize.y, 1.0);
   float dist = length((vUv - 0.5) * aspect) / length(0.5 * aspect);
   float v = 1.0 - smoothstep(uRadius - uSoftness, uRadius, dist);
-  gl_FragColor = vec4(c * mix(1.0, v, uAmount), 1.0);
+  gl_FragColor = vec4(c * mix(1.0, v, uAmount), src.a);
 }
 """
 
@@ -147,13 +221,14 @@ uniform float uAmount;
 uniform float uGrainSize;
 uniform float uTime;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   vec2 cell = floor(vUv * uSize / uGrainSize);
   float t = floor(uTime * 24.0);
   float n = hash(cell + vec2(t * 17.13, t * 31.71)) - 0.5;
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   float response = 1.0 - abs(l - 0.5) * 1.2;
-  gl_FragColor = vec4(clamp(c + n * uAmount * response, 0.0, 1.0), 1.0);
+  gl_FragColor = vec4(clamp(c + n * uAmount * response, 0.0, 1.0), src.a);
 }
 """
 
@@ -162,9 +237,9 @@ uniform float uAmount;
 void main() {
   vec2 d = (vUv - 0.5) * uAmount * 0.02;
   float r = texture2D(uTex, vUv + d).r;
-  float g = texture2D(uTex, vUv).g;
+  vec4 mid = texture2D(uTex, vUv);
   float b = texture2D(uTex, vUv - d).b;
-  gl_FragColor = vec4(r, g, b, 1.0);
+  gl_FragColor = vec4(r, mid.g, b, mid.a);
 }
 """
 
@@ -193,9 +268,9 @@ void main() {
   vec2 uv = vec2(fract(vUv.x + shift), vUv.y);
   float split = uAmount * 0.012 * (hash(vec2(t, 7.0)) - 0.5) * 2.0;
   float cr = texture2D(uTex, uv + vec2(split, 0.0)).r;
-  float cg = texture2D(uTex, uv).g;
+  vec4 mid = texture2D(uTex, uv);
   float cb = texture2D(uTex, uv - vec2(split, 0.0)).b;
-  gl_FragColor = vec4(cr, cg, cb, 1.0);
+  gl_FragColor = vec4(cr, mid.g, cb, mid.a);
 }
 """
 
@@ -221,8 +296,9 @@ void main() {
     const val INVERT = HEADER + """
 uniform float uMix;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
-  gl_FragColor = vec4(mix(c, 1.0 - c, uMix), 1.0);
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
+  gl_FragColor = vec4(mix(c, 1.0 - c, uMix), src.a);
 }
 """
 
@@ -231,10 +307,11 @@ uniform float uAmount;
 uniform float uTint;
 uniform vec3 uTintColor;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   vec3 mono = mix(vec3(l), clamp(l * uTintColor * 1.35, 0.0, 1.0), uTint);
-  gl_FragColor = vec4(mix(c, mono, uAmount), 1.0);
+  gl_FragColor = vec4(mix(c, mono, uAmount), src.a);
 }
 """
 
@@ -242,9 +319,10 @@ void main() {
     const val BRIGHT_PASS = HEADER + """
 uniform float uThreshold;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   vec3 b = max(c - uThreshold, 0.0) / max(1.0 - uThreshold, 0.001);
-  gl_FragColor = vec4(b, 1.0);
+  gl_FragColor = vec4(b, src.a);
 }
 """
 
@@ -253,9 +331,10 @@ void main() {
 uniform sampler2D uGlow;
 uniform float uIntensity;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   vec3 g = texture2D(uGlow, vUv).rgb * uIntensity;
-  gl_FragColor = vec4(1.0 - (1.0 - c) * (1.0 - clamp(g, 0.0, 1.0)), 1.0);
+  gl_FragColor = vec4(1.0 - (1.0 - c) * (1.0 - clamp(g, 0.0, 1.0)), src.a);
 }
 """
 
@@ -263,7 +342,8 @@ void main() {
     const val OVERLAY = HEADER + """
 uniform sampler2D uOverlay;
 void main() {
-  vec3 c = texture2D(uTex, vUv).rgb;
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = src.rgb;
   vec4 o = texture2D(uOverlay, vec2(vUv.x, 1.0 - vUv.y));
   gl_FragColor = vec4(c * (1.0 - o.a) + o.rgb, 1.0);
 }
@@ -275,6 +355,6 @@ void main() {
             "copy" to COPY, "grade" to GRADE, "blur" to BLUR, "sharpen" to SHARPEN, "vignette" to VIGNETTE,
             "grain" to GRAIN, "chromatic" to CHROMATIC, "pixelate" to PIXELATE, "glitch" to GLITCH,
             "mirror" to MIRROR, "invert" to INVERT, "mono" to MONO, "bright" to BRIGHT_PASS,
-            "glow_combine" to GLOW_COMBINE, "overlay" to OVERLAY,
+            "glow_combine" to GLOW_COMBINE, "overlay" to OVERLAY, "place_oes" to PLACE_OES, "blend" to BLEND,
         )
 }

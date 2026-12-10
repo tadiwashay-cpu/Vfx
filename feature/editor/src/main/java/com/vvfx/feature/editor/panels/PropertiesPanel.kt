@@ -7,6 +7,7 @@ import android.widget.LinearLayout
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.button.MaterialButton
 import com.vvfx.core.model.AudioClip
+import com.vvfx.core.model.BlendMode
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.Easing
@@ -61,7 +62,7 @@ class PropertiesPanel(
 
     override fun bind(state: EditorState, positionUs: Long) {
         val clip = state.selectedClip
-        val key = clip?.let { it.id + ":" + it::class.simpleName } ?: "project"
+        val key = clip?.let { it.id + ":" + it::class.simpleName + ":" + vm.isOverlay(it.id, state.project) } ?: "project"
         if (key != builtFor) {
             builtFor = key
             content.removeAllViews()
@@ -188,8 +189,11 @@ class PropertiesPanel(
     }
 
     private fun buildMedia(clip: MediaClip) {
-        header(clip.displayName) { _, c -> (c as? MediaClip)?.let { "Video · ${TimeFormat.short(it.durationUs)} · ${it.width}×${it.height}" }.orEmpty() }
+        val overlay = vm.isOverlay(clip.id)
+        val kind = if (overlay) "Overlay video" else "Video"
+        header(clip.displayName) { _, c -> (c as? MediaClip)?.let { "$kind · ${TimeFormat.short(it.durationUs)} · ${it.width}×${it.height}" }.orEmpty() }
         shortcuts(clip.id)
+        if (overlay) blendSection(clip.id)
         transformSection(clip.id)
         parentSection(clip.id)
         if (clip.hasAudio) {
@@ -234,6 +238,15 @@ class PropertiesPanel(
                     "Trim it on the timeline to choose where it starts and stops.",
             ).withMargins(top = dp(10)),
         )
+    }
+
+    /** Blend mode chips for an overlay video. */
+    private fun blendSection(clipId: String) {
+        content.addView(context.sectionLabel("Blend"))
+        val modes = BlendMode.entries
+        val (row, group) = context.chipRow(modes.map { it.label }, 0) { vm.setBlendMode(clipId, modes[it]) }
+        content.addView(row)
+        updaters += { _, c, _ -> (c as? MediaClip)?.let { group.selectIndex(modes.indexOf(it.blendMode)) } }
     }
 
     /** Buttons that jump to this clip's colour and effect editors (and rename, where it has a name). */

@@ -22,7 +22,10 @@ sealed interface Clip {
     fun localTime(timelineUs: Long): Long = (timelineUs - startUs).coerceIn(0, maxOf(0, durationUs - 1))
 }
 
-/** Trimmed source media (video with optional audio) on the main video layer. */
+/**
+ * Trimmed source media (video with optional audio) on a video layer. On the main layer clips play
+ * back to back; on overlay layers they sit anywhere and are composited over the main video.
+ */
 @Serializable
 @SerialName("media")
 data class MediaClip(
@@ -45,6 +48,8 @@ data class MediaClip(
     val effects: List<Effect> = emptyList(),
     /** Null clip whose transform this clip inherits, like layer parenting in a compositor. */
     val parentId: String? = null,
+    /** How an overlay combines with what is under it. Ignored on the main layer. */
+    val blendMode: BlendMode = BlendMode.NORMAL,
 ) : Clip {
     override val durationUs: Long get() = trimOutUs - trimInUs
     override val displayName: String get() = name

@@ -124,6 +124,9 @@ class EditorActivity : AppCompatActivity() {
     private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMPORT)) { uris ->
         vm.importMedia(uris)
     }
+    private val pickOverlay = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMPORT)) { uris ->
+        vm.importOverlay(uris)
+    }
     private val pickAudio = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(vm::importAudio)
     }
@@ -337,6 +340,9 @@ class EditorActivity : AppCompatActivity() {
             vm.openPanel(PanelKind.PROPERTIES)
         }
         tool(UiR.drawable.ic_film, "Media") { launchMediaPicker() }
+        tool(UiR.drawable.ic_overlay, "Overlay") {
+            pickOverlay.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        }
         panelTools[PanelKind.AUDIO] = tool(UiR.drawable.ic_audio, "Audio") { vm.openPanel(PanelKind.AUDIO) }
         tool(UiR.drawable.ic_text, "Text") {
             vm.addText()?.let { id ->
@@ -482,7 +488,7 @@ class EditorActivity : AppCompatActivity() {
         } else {
             when (s.selectedClip) {
                 null -> "Timeline"
-                is MediaClip -> "Video"
+                is MediaClip -> if (vm.isOverlay(s.selectedClipId.orEmpty(), s.project)) "Overlay video" else "Video"
                 is TextClip -> "Text"
                 is AudioClip -> "Audio clip"
                 is EffectClip -> "Adjustment layer"

@@ -208,14 +208,29 @@ class TransformOverlayView @JvmOverloads constructor(
         }
     })
 
-    /** Topmost text under the finger, else the main clip at the playhead. */
+    /** Topmost text under the finger, else the topmost overlay video, else the main clip at the playhead. */
     private fun hitTest(x: Float, y: Float): String? {
         val p = project ?: return null
         val recipe = FrameRecipes.build(p, positionUs)
         for (draw in recipe.texts.asReversed()) {
             if (textEngine.placement(draw, width, height).contains(x, y)) return draw.clip.id
         }
+        for (draw in recipe.overlays.asReversed()) {
+            val clip = p.clip(draw.clipId) ?: continue
+            val box = boxOf(clip, draw.transform) ?: continue
+            if (boxContains(box, x, y)) return clip.id
+        }
         return p.mainClipAt(positionUs)?.id
+    }
+
+    /** Whether ([x], [y]) is inside a [boxOf] box (centre, size, clockwise rotation). */
+    private fun boxContains(box: FloatArray, x: Float, y: Float): Boolean {
+        val a = Math.toRadians(box[4].toDouble())
+        val dx = x - box[0]
+        val dy = y - box[1]
+        val lx = dx * kotlin.math.cos(a) + dy * kotlin.math.sin(a)
+        val ly = -dx * kotlin.math.sin(a) + dy * kotlin.math.cos(a)
+        return abs(lx) <= box[2] / 2 && abs(ly) <= box[3] / 2
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

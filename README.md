@@ -14,6 +14,7 @@ VVFX is a portrait-only video editor for Android, written in Kotlin with XML lay
 | Timeline | Custom Canvas view, not a RecyclerView. It has a fixed centre playhead and pinch zoom (two fingers or one after another) down to frame-accurate ticks. Fling scrub, snapping, edge trim handles, long-press move between layers, a collapsible layer header column, and 48dp/96dp rows with thumbnails, waveforms, fades and keyframe diamonds. Every clip shows its keyframes as diamonds; the one under the playhead is outlined. |
 | Bookmarks | Drop a bookmark anywhere with the Bookmark tool. Each has a name and one of eight colours, shows as a flag on the ruler and a line across the rows, can be dragged along the ruler, and is a snap point. Tap a flag to rename, recolour or delete it; the Timeline panel lists them and jumps between them. |
 | Editing | Split, duplicate, delete, trim and move. Undo/redo works across every edit, and a gesture counts as one undo step. |
+| Overlays | Extra video layers above the main one, picture-in-picture by default (Overlay tool). Each overlay has its own transform and keyframes, parent null, grade, effect stack and blend mode: Normal, Screen, Multiply, Overlay, Add, Lighten, Darken, Difference or Soft light. Its sound plays through its layer's mixer strip, and Extract audio works on it too. Drag videos between the main layer and overlay layers on the timeline; tap an overlay on the preview to select it. |
 | Preview | SurfaceView plus ExoPlayer, with the GL effect chain applied live. An on-canvas transform overlay supports move and pinch-rotate-scale, with centre and 90° snapping and haptics. |
 | Keyframes | Position, scale, rotation and opacity can be keyframed. The Keyframe tool keys every property of the selected clip (or the video under the playhead) at the playhead, and a diamond appears on the clip. Easing options are linear, ease in, ease out, ease in-out, overshoot and hold. You can jump between keyframes from the Properties panel. |
 | Nulls | Invisible transform controllers. Set a video's or title's Parent to a null and it moves, scales and rotates with the null, including the null's keyframes. Nulls can be parented to other nulls (loops are refused) and show as a crosshair on the preview, with a dashed line to each child. |
@@ -39,11 +40,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 :app                 HomeActivity (project grid, new-project sheet), VvfxApp (Hilt)
 :core:model          Pure Kotlin: Project/Layer/Clip, keyframes, effect stack, nulls and parenting,
-                     bookmarks, grade, LUT parser, TimelineEditor (all edit operations),
-                     FrameRecipe (what to draw at time t), History
+                     bookmarks, blend modes, grade, LUT parser, TimelineEditor (all edit operations),
+                     FrameRecipe (what to draw at time t), Sound (what each audio player plays), History
 :core:ui             Design tokens, theme, icons, SquircleToolButton, DragHandleView, PropertyRowView
 :core:database       Room store; a project is one JSON document plus summary columns
-:feature:effects     GL shaders, FxRenderer, VvfxGlEffect (Media3 GlEffect), LutStore, TextEngine,
+:feature:effects     GL shaders, FxRenderer, VvfxGlEffect (Media3 GlEffect), VideoFrameDecoder (overlay
+                     frames), LutStore, TextEngine,
                      ColorWheelView
 :feature:timeline    TimelineView, PlayheadView, ThumbnailCache
 :feature:preview     VvfxPlayer (ExoPlayer + per-layer audio players), PreviewView, TransformOverlayView
@@ -57,11 +59,13 @@ The editor screen is stacked zones:
 1. A 56dp top bar.
 2. The preview and transport, about 40% of the height.
 3. The timeline, which takes what is left.
-4. The bottom zone. Normally this is the tool bar: Timeline, Media, Audio, Text, Effects, Color, Adjust, Null, Keyframe, Bookmark, Split, Duplicate and Delete, each in a squircle. Opening a tool, or tapping a clip, slides an editor panel up over the bottom half. The preview shrinks and a shorter timeline stays visible above the panel. The panel header has the title, quick Split, Duplicate and Delete for the selected clip, and a ✓ that closes it. Dragging the handle down or pressing Back also closes it.
+4. The bottom zone. Normally this is the tool bar: Timeline, Media, Overlay, Audio, Text, Effects, Color, Adjust, Null, Keyframe, Bookmark, Split, Duplicate and Delete, each in a squircle. Opening a tool, or tapping a clip, slides an editor panel up over the bottom half. The preview shrinks and a shorter timeline stays visible above the panel. The panel header has the title, quick Split, Duplicate and Delete for the selected clip, and a ✓ that closes it. Dragging the handle down or pressing Back also closes it.
 
 ### How a frame is drawn
 
-`FrameRecipes.build(project, timeUs)` resolves everything visible at one instant: the main clip's world transform (its own transform composed with any parent nulls), its grade, its effect stack, any adjustment-layer effects and any active titles. The result is an immutable value.
+`FrameRecipes.build(project, timeUs)` resolves everything visible at one instant: the main clip's world transform (its own transform composed with any parent nulls), its grade, its effect stack, the overlay videos (source time, world transform, fade, blend mode, grade and effects), any adjustment-layer effects and any active titles.
+
+Passes run in this order: main clip transform and grade, main clip effects, then each overlay bottom-up (placed and graded onto a transparent layer, its own effects, blended onto the frame), then adjustment layers, then text. Overlay frames come from one `VideoFrameDecoder` per overlay clip: MediaCodec decodes into a SurfaceTexture on the GL thread, stepping forward to the exact source time of each output frame and seeking only for backward or long jumps. The result is an immutable value.
 
 `VvfxGlEffect` asks for a recipe for every frame and renders it in one GL pass chain. Preview and export use the same effect. Preview resolves timeline time from ExoPlayer's position. Export resolves it per clip, so what you see in the editor is what gets encoded.
 
@@ -74,7 +78,8 @@ The editor screen is stacked zones:
 - **Export uses Media3 Transformer instead of a hand-written MediaCodec/MediaMuxer loop.** Transformer is a thin layer over MediaCodec and MediaMuxer. It handles audio/video interleaving, encoder fallback and HDR-to-SDR tone mapping, so the custom GL effect can be shared with preview unchanged.
 - **LUTs are packed into a 2D strip texture** (N slices of N×N side by side, so 33³ becomes 1089×33) and sampled with manual blue-axis interpolation, instead of `GL_TEXTURE_3D`. The shaders are GLSL ES 1.00 so they run in any context Media3 creates, and that version has no 3D samplers.
 - **No RenderScript or Vulkan.** RenderScript is deprecated, so all image processing is GLES fragment shaders.
-- **Only the main layer carries video.** Other layers hold audio, titles or adjustment effects. Picture-in-picture video overlays and speed ramps are not implemented.
+- **Overlays are composited by VVFX's own GL passes, not Media3's video compositor.** Media3 1.10's `CompositionPlayer` can play several video sequences, but adopting it would replace the preview player and the per-layer audio path, and its default compositor has no blend modes. Decoding overlay frames inside the effect gives blend modes and frame-identical preview and export.
+- **Overlays show only while the main layer plays.** The program length is the main layer's length. At most four overlay decoders are open at once; a fifth simultaneous overlay is skipped. Speed ramps are not implemented.
 - **Video-only import on the main layer.** Stills are not supported yet.
 - **SDR output.** HDR sources are tone-mapped to SDR on export.
 - **Paused preview** re-renders after a grade or transform change by re-seeking to the current frame. ExoPlayer does not expose a frame redraw for custom effects.
@@ -85,9 +90,9 @@ The editor screen is stacked zones:
 
 Checked in CI-like conditions, without a device:
 
-- `:core:model` has 55 unit tests, all passing. They cover keyframes, timeline edits, the effect stack, parenting maths, bookmarks, extract audio, the LUT parser, the colour model and JSON round-trips.
+- `:core:model` has 63 unit tests, all passing. They cover keyframes, timeline edits, the effect stack, parenting maths, bookmarks, extract audio, overlays (placement, stacking, recipe, moving between layers, sound), the LUT parser, the colour model and JSON round-trips.
 - Debug and minified release builds succeed.
 - Lint reports no errors.
-- All GLSL shaders pass `glslangValidator`.
+- All 17 GLSL fragment shaders, including the overlay placement and blend passes, pass `glslangValidator`.
 
-Not yet checked on a device or emulator: GL rendering output, playback and A/V sync, and export.
+Not yet checked on a device or emulator: GL rendering output, overlay decoding and blending, playback and A/V sync, and export.

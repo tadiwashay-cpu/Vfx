@@ -21,14 +21,12 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
 import androidx.media3.exoplayer.source.SilenceMediaSource
-import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.FrameRecipes
-import com.vvfx.core.model.Layer
-import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.Project
+import com.vvfx.core.model.Sound
 import com.vvfx.core.model.fadeGain
 import com.vvfx.feature.audio.GainPan
 import com.vvfx.feature.audio.GainPanAudioProcessor
@@ -342,10 +340,8 @@ class VvfxPlayer(context: Context) {
         val p = project ?: return SILENT
         val layer = p.layer(layerId) ?: return SILENT
         val t = estimator.timelineUs(processedUs)
-        val clip = layer.clipAt(t) as? AudioClip ?: return GainPan(0f, layer.pan)
-        val local = clip.localTime(t)
-        val gain = clip.volume * fadeGain(local, clip.durationUs, clip.fadeInUs, clip.fadeOutUs) * p.layerGain(layer)
-        return GainPan(gain, layer.pan)
+        val clip = layer.clipAt(t)?.takeIf(Sound::isAudible) ?: return GainPan(0f, layer.pan)
+        return GainPan(Sound.gain(clip, clip.localTime(t)) * p.layerGain(layer), layer.pan)
     }
 
     private fun renderersFactory(gainPan: (Long) -> GainPan) = object : DefaultRenderersFactory(appContext) {
@@ -378,12 +374,6 @@ class VvfxPlayer(context: Context) {
         }
     }
 
-    private fun layerSignatureOf(layer: Layer): String = buildString {
-        layer.clips.sortedBy { it.startUs }.forEach { c ->
-            if (c is AudioClip) append(c.uri).append('|').append(c.startUs).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append(';')
-        }
-    }
-
     private fun rebuildMain(p: Project) {
         val clips = p.mainLayer.clips.filterIsInstance<MediaClip>().sortedBy { it.startUs }
         if (clips.isEmpty()) {
@@ -402,23 +392,25 @@ class VvfxPlayer(context: Context) {
         if (playing) mainPlayer.play()
     }
 
+    /** One sound-only player per layer that carries sound outside the main layer (audio and overlay videos). */
     private fun syncLayerPlayers(p: Project) {
-        val audioLayers = p.layers.filter { it.type == LayerType.AUDIO && it.clips.any { c -> c is AudioClip } }
+        val audioLayers = Sound.extraLayers(p)
         val ids = audioLayers.map { it.id }.toSet()
         val stale = layerPlayers.keys.filter { it !in ids }
         stale.forEach { id -> layerPlayers.remove(id)?.player?.release() }
         for (layer in audioLayers) {
-            val sig = layerSignatureOf(layer)
+            val sig = Sound.signature(layer)
             val existing = layerPlayers[layer.id]
             if (existing != null && existing.signature == sig) continue
             val lp = existing ?: createLayerPlayer(layer.id).also { layerPlayers[layer.id] = it }
             lp.signature = sig
             val builder = ConcatenatingMediaSource2.Builder().useDefaultMediaSourceFactory(appContext)
             var cursor = 0L
-            layer.clips.filterIsInstance<AudioClip>().sortedBy { it.startUs }.forEach { c ->
+            Sound.clips(layer).forEach { c ->
+                val src = Sound.source(c) ?: return@forEach
                 val gap = c.startUs - cursor
                 if (gap >= 1_000) builder.add(SilenceMediaSource(gap), maxOf(1L, gap / 1000))
-                builder.add(clippedItem(c.uri, c.trimInUs, c.trimOutUs), maxOf(1L, c.durationUs / 1000))
+                builder.add(clippedItem(src.uri, src.trimInUs, src.trimOutUs), maxOf(1L, c.durationUs / 1000))
                 cursor = c.endUs
             }
             val ms = livePositionUs / 1000
@@ -435,7 +427,8 @@ class VvfxPlayer(context: Context) {
             .setSeekParameters(SeekParameters.EXACT)
             .build()
         player.playWhenReady = false
-        // Audio clips extracted from videos point at the video file: never decode its picture here.
+        // Overlay videos and audio extracted from videos point at video files: never decode the
+        // picture here (the FX renderer decodes overlay frames itself).
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()

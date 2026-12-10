@@ -59,6 +59,21 @@ internal class FxProgram(vertexSource: String, fragmentSource: String) {
         if (l >= 0) GLES20.glUniformMatrix3fv(l, 1, false, columnMajor, 0)
     }
 
+    /** [columnMajor] is a 4x4 matrix in GL (column-major) order. */
+    fun setMat4(name: String, columnMajor: FloatArray) {
+        val l = location(name)
+        if (l >= 0) GLES20.glUniformMatrix4fv(l, 1, false, columnMajor, 0)
+    }
+
+    /** Binds a `GL_TEXTURE_EXTERNAL_OES` texture (decoder output) to a samplerExternalOES. */
+    fun bindExternalTexture(name: String, unit: Int, textureId: Int) {
+        val l = location(name)
+        if (l < 0) return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
+        GLES20.glBindTexture(android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glUniform1i(l, unit)
+    }
+
     fun bindTexture(name: String, unit: Int, textureId: Int) {
         val l = location(name)
         if (l < 0) return

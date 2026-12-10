@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vvfx.core.model.AudioClip
+import com.vvfx.core.model.BlendMode
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.ColorGrade
@@ -272,6 +273,44 @@ class EditorViewModel @Inject constructor(
             }
         }
     }
+
+    /**
+     * Adds videos as overlays at the playhead, picture-in-picture, above the main layer. With an
+     * empty main layer they go on the main layer instead, since overlays play over the main video.
+     */
+    fun importOverlay(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (project?.mainLayer?.clips.isNullOrEmpty()) {
+            _messages.tryEmit("Overlays play on top of the main video, so this one starts the main track")
+            importMedia(uris)
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            uris.forEach(::persist)
+            val infos = uris.mapNotNull { probe.probe(it) }.filter { it.hasVideo && it.durationUs >= MIN_CLIP_US }
+            _state.update { it.copy(busy = false) }
+            if (infos.size < uris.size) _messages.tryEmit("${uris.size - infos.size} file(s) couldn't be read as video")
+            if (infos.isEmpty()) return@launch
+            var inserted: List<String> = emptyList()
+            edit { p ->
+                val (np, ids) = TimelineEditor.insertOverlays(p, infos, positionUs)
+                inserted = ids
+                np
+            }
+            inserted.firstOrNull()?.let(::select)
+            val p = project ?: return@launch
+            if (inserted.any { id -> (p.clip(id)?.endUs ?: 0) > p.durationUs }) {
+                _messages.tryEmit("Overlays show only while the main track plays; trim or extend to fit")
+            }
+        }
+    }
+
+    /** True if [clipId] is a video on an overlay layer (not the main one). */
+    fun isOverlay(clipId: String, p: Project? = project): Boolean =
+        p?.layerOf(clipId)?.let { it.type == LayerType.VIDEO && !it.isMain } == true
+
+    fun setBlendMode(clipId: String, mode: BlendMode) = editClip(clipId) { c -> if (c is MediaClip) c.copy(blendMode = mode) else c }
 
     fun importAudio(uri: Uri) {
         viewModelScope.launch {

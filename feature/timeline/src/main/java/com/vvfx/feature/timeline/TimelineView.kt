@@ -760,7 +760,7 @@ class TimelineView @JvmOverloads constructor(
         val src = layers.getOrNull(dragSourceRow) ?: return
         val clip = src.clips.firstOrNull { it.id == id } ?: return
         val row = if (dragTargetRow >= 0) dragTargetRow else dragSourceRow
-        if (src.isMain) drawInsertionMarker(c, src, clip)
+        if (layers[row].isMain) drawInsertionMarker(c, layers[row], clip)
         clipRect(row, clip, rect, dragNewStartUs)
         rect.offset(0f, -dp(2f))
         drawClip(c, layers[row], clip, RectF(rect), 0.92f, selected = false)
@@ -1242,13 +1242,11 @@ class TimelineView @JvmOverloads constructor(
                     },
                 )
                 dragNewStartUs = chosen
+                // Clips move between rows of the same kind; videos also move between the main
+                // layer and overlay layers.
                 val source = layers[dragSourceRow]
-                dragTargetRow = if (source.isMain) {
-                    dragSourceRow
-                } else {
-                    val r = rowIndexAt(lastTouchY)
-                    if (r != null && layers[r].type == source.type && !layers[r].locked && !layers[r].isMain) r else dragSourceRow
-                }
+                val r = rowIndexAt(lastTouchY)
+                dragTargetRow = if (r != null && layers[r].type == source.type && !layers[r].locked) r else dragSourceRow
                 invalidate()
             }
             Mode.BOOKMARK -> {

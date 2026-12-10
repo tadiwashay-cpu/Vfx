@@ -109,3 +109,17 @@ object EffectStack {
     /** Copies the stack with fresh ids (used when duplicating or splitting clips). */
     fun withFreshIds(stack: List<Effect>, newId: () -> String): List<Effect> = stack.map { it.copy(id = newId()) }
 }
+
+/** How an overlay video combines with the layers under it. Formulas follow the usual compositor ones. */
+@Serializable
+enum class BlendMode(val label: String) {
+    NORMAL("Normal"),
+    SCREEN("Screen"),
+    MULTIPLY("Multiply"),
+    OVERLAY("Overlay"),
+    ADD("Add"),
+    LIGHTEN("Lighten"),
+    DARKEN("Darken"),
+    DIFFERENCE("Difference"),
+    SOFT_LIGHT("Soft light"),
+}

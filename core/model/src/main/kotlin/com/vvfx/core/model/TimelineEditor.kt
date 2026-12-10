@@ -77,7 +77,10 @@ object TimelineEditor {
      * and creating a new layer above the others when every existing one is occupied.
      */
     fun addClip(project: Project, type: LayerType, clip: Clip, newId: () -> String = Ids::new): Project {
-        require(type != LayerType.VIDEO) { "Use insertMedia for the main layer" }
+        if (type == LayerType.VIDEO) {
+            require(clip is MediaClip) { "Only media clips go on video layers" }
+            return addOverlay(project, clip, newId)
+        }
         val target = project.layers.firstOrNull { it.type == type && !it.locked && it.isFree(clip.startUs, clip.endUs) }
         if (target != null) {
             return updateLayer(project, target.id) { it.copy(clips = (it.clips + clip).sortedBy { c -> c.startUs }) }
@@ -86,6 +89,53 @@ object TimelineEditor {
         val layer = Layer(newId(), "${type.label} $count", type, clips = listOf(clip))
         return project.copy(layers = insertLayerOrdered(project.layers, layer))
     }
+
+    /**
+     * Places a video on an overlay layer above the main one: the topmost overlay layer with room
+     * at its time range, or a new layer on top of the video layers.
+     */
+    fun addOverlay(project: Project, clip: MediaClip, newId: () -> String = Ids::new): Project {
+        val target = project.layers.firstOrNull {
+            it.type == LayerType.VIDEO && !it.isMain && !it.locked && it.isFree(clip.startUs, clip.endUs)
+        }
+        if (target != null) {
+            return updateLayer(project, target.id) { it.copy(clips = (it.clips + clip).sortedBy { c -> c.startUs }) }
+        }
+        val count = project.layers.count { it.type == LayerType.VIDEO && !it.isMain } + 1
+        val layer = Layer(newId(), "Overlay $count", LayerType.VIDEO, clips = listOf(clip))
+        val top = project.layers.indexOfFirst { it.type == LayerType.VIDEO }.let { if (it < 0) project.layers.size else it }
+        return project.copy(layers = project.layers.toMutableList().apply { add(top, layer) })
+    }
+
+    /**
+     * Adds media as overlays starting at [atUs], one after another, each shown picture-in-picture
+     * (half size, upper right). Returns the project and the new clip ids.
+     */
+    fun insertOverlays(project: Project, media: List<MediaInfo>, atUs: Long, newId: () -> String = Ids::new): Pair<Project, List<String>> {
+        var p = project
+        var t = atUs.coerceAtLeast(0)
+        val ids = mutableListOf<String>()
+        for (m in media) {
+            val clip = MediaClip(
+                id = newId(),
+                uri = m.uri,
+                name = m.name,
+                startUs = t,
+                sourceDurationUs = m.durationUs,
+                width = m.width,
+                height = m.height,
+                hasAudio = m.hasAudio,
+                transform = Transform.static(OVERLAY_PLACEMENT),
+            )
+            p = addOverlay(p, clip, newId)
+            ids += clip.id
+            t = clip.endUs
+        }
+        return p to ids
+    }
+
+    /** Where a new overlay appears: half size, in the upper right. */
+    val OVERLAY_PLACEMENT = TransformValues(x = 0.22f, y = -0.2f, scale = 0.5f)
 
     /** Keeps the conventional stacking: nulls, text, FX, video, audio (top to bottom). */
     private fun insertLayerOrdered(layers: List<Layer>, layer: Layer): List<Layer> {
@@ -100,28 +150,32 @@ object TimelineEditor {
     // region Moving -------------------------------------------------------------------------------
 
     /**
-     * Moves a clip. On the main layer the clip is re-ordered by where its centre lands; on other
-     * layers it is placed at [newStartUs] on [targetLayerId] (or its own layer) if that span is free.
+     * Moves a clip to [targetLayerId] (or its own layer). Dropped on the main layer, the clip is
+     * slotted in by where its centre lands; on other layers it is placed at [newStartUs] if that
+     * span is free. Videos can move between the main layer and overlay layers.
      * Returns null when the drop is not allowed so the UI can snap back.
      */
     fun moveClip(project: Project, clipId: String, newStartUs: Long, targetLayerId: String? = null): Project? {
         val source = project.layerOf(clipId) ?: return null
         if (source.locked) return null
         val clip = source.clips.first { it.id == clipId }
-        if (source.isMain) {
-            val others = source.clips.filter { it.id != clipId }.sortedBy { it.startUs }
+        val target = targetLayerId?.let(project::layer) ?: source
+        if (target.locked || target.type != source.type) return null
+        if (target.isMain) {
+            val others = target.clips.filter { it.id != clipId }.sortedBy { it.startUs }
             val centre = newStartUs + clip.durationUs / 2
             val index = others.indexOfFirst { centre < it.startUs + it.durationUs / 2 }.let { if (it < 0) others.size else it }
             val reordered = others.toMutableList().apply { add(index, clip) }
             var t = 0L
-            return updateLayer(project, source.id) { l -> l.copy(clips = reordered.map { c -> c.withStart(t).also { t += c.durationUs } }) }
+            var p = if (source.id != target.id) updateLayer(project, source.id) { l -> l.copy(clips = l.clips.filter { it.id != clipId }) } else project
+            p = updateLayer(p, target.id) { l -> l.copy(clips = reordered.map { c -> c.withStart(t).also { t += c.durationUs } }) }
+            return removeEmptyLayers(p)
         }
-        val target = targetLayerId?.let(project::layer) ?: source
-        if (target.locked || target.type != source.type) return null
         val start = newStartUs.coerceAtLeast(0)
         if (!target.isFree(start, start + clip.durationUs, ignoreId = clipId)) return null
         val moved = clip.withStart(start)
         var p = updateLayer(project, source.id) { l -> l.copy(clips = l.clips.filter { it.id != clipId }) }
+        if (source.isMain && source.id != target.id) p = repackMain(p)
         p = updateLayer(p, target.id) { l -> l.copy(clips = (l.clips + moved).sortedBy { it.startUs }) }
         return removeEmptyLayers(p)
     }

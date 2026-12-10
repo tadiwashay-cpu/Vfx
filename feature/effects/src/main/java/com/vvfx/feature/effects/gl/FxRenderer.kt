@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.opengl.GLES20
 import android.opengl.GLUtils
+import android.util.Log
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -16,6 +17,7 @@ import com.vvfx.core.model.ColorMath
 import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.FrameRecipe
+import com.vvfx.core.model.OverlayDraw
 import com.vvfx.core.model.TextDraw
 import com.vvfx.feature.effects.FrameRecipeProvider
 import com.vvfx.feature.effects.lut.LutStore
@@ -25,7 +27,11 @@ import kotlin.math.pow
 
 /**
  * Media3 shader program that renders a [FrameRecipe]: clip transform, primary grade + LUT, the
- * clip's effect stack, adjustment-layer effects and text overlays, as a sequence of GPU passes.
+ * clip's effect stack, overlay videos (each placed, graded, run through its own effects and blended),
+ * adjustment-layer effects and text, as a sequence of GPU passes.
+ *
+ * Overlay frames come from [VideoFrameDecoder]s owned here, one per overlay clip, decoded to the
+ * exact source time of each output frame. Decoders that go unused for a while are released.
  *
  * Intermediate results live in a small pool of frame-sized textures that are recycled as soon as
  * no later pass reads them, so a long effect stack needs at most three or four extra textures.
@@ -43,17 +49,23 @@ internal class FxRenderer(
         PIXELATE(FxShaders.PIXELATE), GLITCH(FxShaders.GLITCH), MIRROR(FxShaders.MIRROR),
         INVERT(FxShaders.INVERT), MONO(FxShaders.MONO), BRIGHT(FxShaders.BRIGHT_PASS),
         GLOW_COMBINE(FxShaders.GLOW_COMBINE), OVERLAY(FxShaders.OVERLAY),
+        PLACE_OES(FxShaders.PLACE_OES), BLEND(FxShaders.BLEND),
     }
 
-    /** One pass: reads [inputs] (register indices), writes register [output]. */
+    /** One pass: reads [inputs] (register indices; none for overlay placement), writes register [output]. */
     private class Step(val kind: Kind, val inputs: IntArray, val output: Int, val setup: (FxProgram, IntArray) -> Unit)
 
+    private val appContext = context.applicationContext
     private val lutStore = LutStore.get(context)
     private val textEngine = TextEngine()
     private val programs = HashMap<Kind, FxProgram>()
     private val targets = RenderTargetPool(useHdr)
     private val lutTextures = HashMap<String, Pair<Int, Int>>() // ref -> (texId, size)
     private var overlay: OverlayTexture? = null
+    private val decoders = HashMap<String, VideoFrameDecoder>() // overlay clip id -> decoder
+    private val failedSources = HashSet<String>()
+    private var frameCounter = 0L
+    private var dummyTexture = 0
     private var width = 0
     private var height = 0
     private var firstFrameUs = Long.MIN_VALUE
@@ -72,7 +84,9 @@ internal class FxRenderer(
             val recipe = provider.recipeAt(presentationTimeUs, presentationTimeUs - firstFrameUs)
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
             GLES20.glDisable(GLES20.GL_BLEND)
+            frameCounter++
             execute(plan(recipe), inputTexId)
+            evictIdleDecoders()
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GlUtil.checkGlError()
         } catch (e: Exception) {
@@ -95,6 +109,10 @@ internal class FxRenderer(
             lutTextures.clear()
             overlay?.release()
             overlay = null
+            decoders.values.forEach { it.release() }
+            decoders.clear()
+            if (dummyTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(dummyTexture), 0)
+            dummyTexture = 0
         } catch (e: Exception) {
             throw VideoFrameProcessingException(e)
         }
@@ -115,8 +133,39 @@ internal class FxRenderer(
             Mat3.inverseTransform(t.scale, t.rotationDeg, t.x * width, -t.y * height)
         }, recipe.transform.opacity * recipe.fade)
 
-        // 2. Clip effect stack, then 3. adjustment layers in stacking order.
+        // 2. Clip effect stack.
         cur = appendEffects(steps, recipe.effects, cur, scale, time, ::reg)
+
+        // 3. Overlay videos, bottom first: placed and graded on a transparent layer, then that
+        // layer's own effects, then blended onto what is below.
+        for (o in recipe.overlays) {
+            val decoder = overlayFrame(o) ?: continue
+            val texId = decoder.textureId
+            val st = decoder.transform.copyOf()
+            val (fitHalfW, fitHalfH) = fitHalf(o)
+            val t = o.transform
+            val inverse = Mat3.inverseTransform(t.scale, t.rotationDeg, t.x * width, -t.y * height)
+            val layer = reg()
+            steps += Step(Kind.PLACE_OES, IntArray(0), layer) { p, _ ->
+                p.bindExternalTexture("uTex", 0, texId)
+                p.setMat4("uSt", st)
+                p.set2f("uFitHalf", fitHalfW, fitHalfH)
+                p.set1f("uScale", t.scale)
+                setGrade(p, o.grade, inverse, 1f, fallbackTexture())
+            }
+            val layerOut = appendEffects(steps, o.effects, layer, scale, time, ::reg)
+            val out = reg()
+            val opacity = t.opacity * o.fade
+            val mode = o.blend.ordinal.toFloat()
+            steps += Step(Kind.BLEND, intArrayOf(cur, layerOut), out) { p, inputs ->
+                p.bindTexture("uLayer", 1, inputs[1])
+                p.set1f("uOpacity", opacity)
+                p.set1f("uMode", mode)
+            }
+            cur = out
+        }
+
+        // 4. Adjustment layers in stacking order.
         for (adj in recipe.adjustments) {
             if (!adj.grade.isIdentity) {
                 val out = reg()
@@ -126,7 +175,7 @@ internal class FxRenderer(
             cur = appendEffects(steps, adj.effects, cur, scale, time, ::reg)
         }
 
-        // 4. Text overlays.
+        // 5. Text.
         if (recipe.texts.isNotEmpty()) {
             val tex = overlayFor(recipe.texts)
             val out = reg()
@@ -136,24 +185,36 @@ internal class FxRenderer(
     }
 
     private fun gradeStep(input: Int, output: Int, grade: ColorGrade, inverse: FloatArray, opacity: Float): Step =
-        Step(Kind.GRADE, intArrayOf(input), output) { p, inputs ->
-            p.set2f("uSize", width.toFloat(), height.toFloat())
-            p.setMat3("uInv", inverse)
-            p.set1f("uOpacity", opacity.coerceIn(0f, 1f))
-            p.set1f("uExposure", 2f.pow(grade.exposure))
-            p.set3f("uWb", ColorMath.whiteBalance(grade))
-            p.set3f("uLift", ColorMath.liftRgb(grade))
-            p.set3f("uInvGamma", ColorMath.gammaRgb(grade).map { 1f / it }.toFloatArray())
-            p.set3f("uGain", ColorMath.gainRgb(grade))
-            p.set1f("uContrast", grade.contrast)
-            p.set1f("uSaturation", grade.saturation)
-            p.setMat3("uHue", Mat3.transpose(ColorMath.hueMatrix(grade.hueShift)))
-            val lut = grade.lutId?.takeIf { grade.lutIntensity > 0f }?.let(::lutTexture)
-            // The sampler must always point at a valid texture, even when the LUT is unused.
-            p.bindTexture("uLut", 1, lut?.first ?: inputs[0])
-            p.set1f("uLutSize", (lut?.second ?: 2).toFloat())
-            p.set1f("uLutMix", if (lut != null) grade.lutIntensity else 0f)
-        }
+        Step(Kind.GRADE, intArrayOf(input), output) { p, inputs -> setGrade(p, grade, inverse, opacity, inputs[0]) }
+
+    /** Uniforms shared by the grade and overlay-placement shaders. */
+    private fun setGrade(p: FxProgram, grade: ColorGrade, inverse: FloatArray, opacity: Float, fallbackTex: Int) {
+        p.set2f("uSize", width.toFloat(), height.toFloat())
+        p.setMat3("uInv", inverse)
+        p.set1f("uOpacity", opacity.coerceIn(0f, 1f))
+        p.set1f("uExposure", 2f.pow(grade.exposure))
+        p.set3f("uWb", ColorMath.whiteBalance(grade))
+        p.set3f("uLift", ColorMath.liftRgb(grade))
+        p.set3f("uInvGamma", ColorMath.gammaRgb(grade).map { 1f / it }.toFloatArray())
+        p.set3f("uGain", ColorMath.gainRgb(grade))
+        p.set1f("uContrast", grade.contrast)
+        p.set1f("uSaturation", grade.saturation)
+        p.setMat3("uHue", Mat3.transpose(ColorMath.hueMatrix(grade.hueShift)))
+        val lut = grade.lutId?.takeIf { grade.lutIntensity > 0f }?.let(::lutTexture)
+        // The sampler must always point at a valid 2D texture, even when the LUT is unused.
+        p.bindTexture("uLut", 1, lut?.first ?: fallbackTex)
+        p.set1f("uLutSize", (lut?.second ?: 2).toFloat())
+        p.set1f("uLutMix", if (lut != null) grade.lutIntensity else 0f)
+    }
+
+    /** Half the size, in output pixels, of the overlay's frame fitted inside the canvas at scale 1. */
+    private fun fitHalf(o: OverlayDraw): Pair<Float, Float> {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val canvasAspect = w / h
+        val srcAspect = if (o.width > 0 && o.height > 0) o.width.toFloat() / o.height else canvasAspect
+        return if (srcAspect > canvasAspect) w / 2f to w / srcAspect / 2f else h * srcAspect / 2f to h / 2f
+    }
 
     private fun appendEffects(steps: MutableList<Step>, effects: List<Effect>, start: Int, scale: Float, time: Float, reg: () -> Int): Int {
         var cur = start
@@ -276,7 +337,7 @@ internal class FxRenderer(
         if (finalPass) GlUtil.focusFramebufferUsingCurrentContext(savedFbo[0], width, height)
         val program = programs.getOrPut(step.kind) { FxProgram(FxShaders.VERTEX, step.kind.source) }
         program.use()
-        program.bindTexture("uTex", 0, inputTex[0])
+        if (inputTex.isNotEmpty()) program.bindTexture("uTex", 0, inputTex[0])
         step.setup(program, inputTex)
         program.drawQuad()
     }
@@ -301,6 +362,70 @@ internal class FxRenderer(
         return (tex[0] to lut.size).also { lutTextures[ref] = it }
     }
 
+    /**
+     * The decoder for [o], advanced to its source time, or null if the overlay can't be shown this
+     * frame (unreadable file, too many decoders open, decode failure). Failures never stop the
+     * main video.
+     */
+    private fun overlayFrame(o: OverlayDraw): VideoFrameDecoder? {
+        val key = o.clipId
+        var decoder = decoders[key]
+        if (decoder != null && decoder.uri != o.uri) {
+            decoder.release()
+            decoders.remove(key)
+            decoder = null
+        }
+        if (decoder == null) {
+            if (key + o.uri in failedSources) return null
+            if (decoders.size >= MAX_DECODERS) {
+                val idle = decoders.entries.filter { it.value.lastUsed < frameCounter }.minByOrNull { it.value.lastUsed } ?: return null
+                idle.value.release()
+                decoders.remove(idle.key)
+            }
+            decoder = try {
+                VideoFrameDecoder(appContext, o.uri)
+            } catch (e: Exception) {
+                Log.w(TAG, "Can't open overlay ${o.uri}", e)
+                failedSources += key + o.uri
+                return null
+            }
+            decoders[key] = decoder
+        }
+        decoder.lastUsed = frameCounter
+        val ok = try {
+            decoder.frameAt(o.sourceUs)
+        } catch (e: Exception) {
+            Log.w(TAG, "Overlay decode failed for ${o.uri}", e)
+            decoder.release()
+            decoders.remove(key)
+            false
+        }
+        return decoder.takeIf { ok }
+    }
+
+    private fun evictIdleDecoders() {
+        if (decoders.isEmpty()) return
+        val stale = decoders.entries.filter { frameCounter - it.value.lastUsed > IDLE_FRAMES }
+        stale.forEach { (k, d) ->
+            d.release()
+            decoders.remove(k)
+        }
+    }
+
+    /** A 1x1 texture to keep unused 2D samplers valid in passes with no 2D input. */
+    private fun fallbackTexture(): Int {
+        if (dummyTexture == 0) {
+            val tex = IntArray(1)
+            GLES20.glGenTextures(1, tex, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, java.nio.ByteBuffer.allocateDirect(4))
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+            dummyTexture = tex[0]
+        }
+        return dummyTexture
+    }
+
     private fun overlayFor(texts: List<TextDraw>): Int {
         val o = overlay?.takeIf { it.width == width && it.height == height }
             ?: OverlayTexture(width, height).also { overlay?.release(); overlay = it }
@@ -308,6 +433,14 @@ internal class FxRenderer(
     }
 
     // endregion
+
+    private companion object {
+        const val TAG = "FxRenderer"
+        /** Overlay decoders open at once; hardware decoders are a limited resource. */
+        const val MAX_DECODERS = 4
+        /** Release a decoder after this many output frames without its overlay on screen. */
+        const val IDLE_FRAMES = 90L
+    }
 }
 
 /**

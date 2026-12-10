@@ -30,12 +30,11 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.ExportPreset
 import com.vvfx.core.model.ExportProgress
-import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.Project
+import com.vvfx.core.model.Sound
 import com.vvfx.core.model.VideoCodec
 import com.vvfx.core.model.fadeGain
 import com.vvfx.feature.audio.GainPan
@@ -60,7 +59,8 @@ import java.util.Locale
  * effects in between, MediaMuxer output) and saves it to `Movies/VVFX`.
  *
  * The main layer becomes one audio+video sequence, one item per clip, each carrying the same
- * [VvfxGlEffect] pipeline the preview uses so the export matches what was on screen. Audio layers
+ * [VvfxGlEffect] pipeline the preview uses so the export matches what was on screen, overlay videos
+ * included (the effect decodes and composites them). Audio layers and the sound of overlay videos
  * become audio-only sequences with gaps that the Transformer mixes in. HDR sources are tone-mapped
  * to SDR.
  */
@@ -182,10 +182,12 @@ class ExportEngine(context: Context) {
         }
 
         val sequences = mutableListOf(mainSequence.build())
-        project.layers.filter { it.type == LayerType.AUDIO }.forEach { layer ->
+        // Audio layers and overlay videos with sound become audio-only sequences (overlay pictures
+        // are composited by the GL effect on the main sequence).
+        Sound.extraLayers(project).forEach { layer ->
             val gainOfLayer = project.layerGain(layer)
             if (gainOfLayer <= 0f) return@forEach
-            val clips = layer.clips.filterIsInstance<AudioClip>().filter { it.startUs < programUs }.sortedBy { it.startUs }
+            val clips = Sound.clips(layer).filter { it.startUs < programUs }
             if (clips.isEmpty()) return@forEach
             val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             var cursor = 0L
@@ -194,11 +196,10 @@ class ExportEngine(context: Context) {
                 if (gap > 1_000) seq.addGap(gap)
                 // Cut audio that runs past the end of the program.
                 val keepUs = minOf(clip.durationUs, programUs - clip.startUs)
-                val gainPan = GainPanAudioProcessor { localUs ->
-                    GainPan(clip.volume * fadeGain(localUs, clip.durationUs, clip.fadeInUs, clip.fadeOutUs) * gainOfLayer, layer.pan)
-                }
+                val src = Sound.source(clip) ?: continue
+                val gainPan = GainPanAudioProcessor { localUs -> GainPan(Sound.gain(clip, localUs) * gainOfLayer, layer.pan) }
                 seq.addItem(
-                    EditedMediaItem.Builder(clippedItem(clip.uri, clip.trimInUs, clip.trimInUs + keepUs))
+                    EditedMediaItem.Builder(clippedItem(src.uri, src.trimInUs, src.trimInUs + keepUs))
                         .setRemoveVideo(true)
                         .setEffects(Effects(listOf(gainPan), emptyList()))
                         .build(),

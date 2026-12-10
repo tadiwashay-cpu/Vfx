@@ -7,6 +7,23 @@ data class TextDraw(
     val animation: TextFrameState,
 )
 
+/** A video on an overlay layer, resolved for one frame. Drawn over the main video in layer order. */
+data class OverlayDraw(
+    val clipId: String,
+    val uri: String,
+    /** Source media time to show, in microseconds. */
+    val sourceUs: Long,
+    /** Display size of the source (rotation applied), used to fit it into the canvas. */
+    val width: Int,
+    val height: Int,
+    val transform: TransformValues,
+    /** Fade in/out multiplier, applied to opacity. */
+    val fade: Float,
+    val blend: BlendMode,
+    val grade: ColorGrade,
+    val effects: List<Effect>,
+)
+
 /** Effects from an adjustment clip active at this frame. */
 data class AdjustmentDraw(
     val grade: ColorGrade,
@@ -26,6 +43,8 @@ data class FrameRecipe(
     val fade: Float = 1f,
     val grade: ColorGrade = ColorGrade.IDENTITY,
     val effects: List<Effect> = emptyList(),
+    /** Overlay videos, bottom first. */
+    val overlays: List<OverlayDraw> = emptyList(),
     val adjustments: List<AdjustmentDraw> = emptyList(),
     val texts: List<TextDraw> = emptyList(),
     val canvas: Canvas = Canvas.PORTRAIT_9_16,
@@ -35,6 +54,8 @@ data class FrameRecipe(
         get() = buildString {
             append(grade.lutId); append('|')
             effects.forEach { append(it.type.ordinal).append(',') }
+            append('|')
+            overlays.forEach { o -> append(o.blend.ordinal).append(':').append(o.grade.lutId).append(':'); o.effects.forEach { append(it.type.ordinal).append(',') }; append(';') }
             append('|')
             adjustments.forEach { a -> append(a.grade.lutId).append(':'); a.effects.forEach { append(it.type.ordinal).append(',') }; append(';') }
         }
@@ -58,7 +79,26 @@ object FrameRecipes {
             .mapNotNull { l -> (l.clipAt(timelineUs) as? EffectClip) }
             .map { AdjustmentDraw(it.grade, EffectStack.active(it.effects)) }
             .filter { !it.grade.isIdentity || it.effects.isNotEmpty() }
-        // Text layers are listed top-first in the project, so draw them bottom-up.
+        // Layers are listed top-first in the project, so overlays and text are drawn bottom-up.
+        val overlays = project.layers.asReversed()
+            .filter { it.type == LayerType.VIDEO && !it.isMain && !it.hidden }
+            .mapNotNull { l -> l.clipAt(timelineUs) as? MediaClip }
+            .map { c ->
+                val cl = c.localTime(timelineUs)
+                OverlayDraw(
+                    clipId = c.id,
+                    uri = c.uri,
+                    sourceUs = c.trimInUs + cl,
+                    width = c.width,
+                    height = c.height,
+                    transform = Parenting.world(project, c, timelineUs),
+                    fade = fadeGain(cl, c.durationUs, c.fadeInUs, c.fadeOutUs),
+                    blend = c.blendMode,
+                    grade = c.grade,
+                    effects = EffectStack.active(c.effects),
+                )
+            }
+            .filter { it.transform.opacity * it.fade > 0f && it.transform.scale > 0f }
         val texts = project.layers.asReversed()
             .filter { it.type == LayerType.TEXT && !it.hidden }
             .mapNotNull { l -> l.clipAt(timelineUs) as? TextClip }
@@ -77,6 +117,7 @@ object FrameRecipes {
             },
             grade = clip?.grade ?: ColorGrade.IDENTITY,
             effects = clip?.effects?.let(EffectStack::active) ?: emptyList(),
+            overlays = overlays,
             adjustments = adjustments,
             texts = texts,
             canvas = project.canvas,
