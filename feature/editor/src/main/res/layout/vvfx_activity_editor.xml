@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/editorRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/vvfx_bg_primary"
+    android:orientation="vertical">
+
+    <!-- Zone 1: top bar -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/vvfx_top_bar_height"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/vvfx_space_xs"
+        android:paddingEnd="@dimen/vvfx_space_m">
+
+        <ImageButton
+            android:id="@+id/backButton"
+            style="@style/Widget.Vvfx.IconButton"
+            android:contentDescription="Back to projects"
+            android:src="@drawable/ic_back" />
+
+        <TextView
+            android:id="@+id/projectName"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/vvfx_space_xs"
+            android:layout_weight="1"
+            android:background="@null"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textAppearance="@style/TextAppearance.Vvfx.Title" />
+
+        <ProgressBar
+            android:id="@+id/busy"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_marginEnd="@dimen/vvfx_space_s"
+            android:indeterminateTint="@color/vvfx_accent_cyan"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/undoButton"
+            style="@style/Widget.Vvfx.IconButton"
+            android:contentDescription="Undo"
+            android:src="@drawable/ic_undo" />
+
+        <ImageButton
+            android:id="@+id/redoButton"
+            style="@style/Widget.Vvfx.IconButton"
+            android:contentDescription="Redo"
+            android:src="@drawable/ic_redo" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/exportButton"
+            style="@style/Widget.Vvfx.Button"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="@dimen/vvfx_space_s"
+            android:minHeight="36dp"
+            android:paddingStart="@dimen/vvfx_space_m"
+            android:paddingEnd="@dimen/vvfx_space_m"
+            android:text="Export"
+            app:icon="@drawable/ic_export"
+            app:iconPadding="6dp"
+            app:iconSize="18dp" />
+    </LinearLayout>
+
+    <!-- Zone 2: preview (height set in code, ~35%) -->
+    <LinearLayout
+        android:id="@+id/previewZone"
+        android:layout_width="match_parent"
+        android:layout_height="240dp"
+        android:orientation="vertical">
+
+        <com.vvfx.feature.preview.PreviewView
+            android:id="@+id/preview"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <LinearLayout
+            android:id="@+id/transport"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/vvfx_space_l"
+            android:paddingEnd="@dimen/vvfx_space_l">
+
+            <TextView
+                android:id="@+id/timecode"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="monospace"
+                android:text="00:00:00"
+                android:textColor="@color/vvfx_text_primary"
+                android:textSize="12sp" />
+
+            <ImageButton
+                android:id="@+id/skipStartButton"
+                style="@style/Widget.Vvfx.IconButton"
+                android:contentDescription="Go to start"
+                android:src="@drawable/ic_skip_start" />
+
+            <ImageButton
+                android:id="@+id/playButton"
+                style="@style/Widget.Vvfx.IconButton"
+                android:layout_width="48dp"
+                android:layout_height="40dp"
+                android:contentDescription="Play"
+                android:src="@drawable/ic_play" />
+
+            <ImageButton
+                android:id="@+id/skipEndButton"
+                style="@style/Widget.Vvfx.IconButton"
+                android:contentDescription="Go to end"
+                android:src="@drawable/ic_skip_end" />
+
+            <TextView
+                android:id="@+id/duration"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="monospace"
+                android:gravity="end"
+                android:text="00:00:00"
+                android:textColor="@color/vvfx_text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Zone 3: mode switcher -->
+    <com.vvfx.core.ui.ModeSwitcherView
+        android:id="@+id/modeSwitcher"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/vvfx_mode_switcher_height"
+        android:layout_marginStart="@dimen/vvfx_space_m"
+        android:layout_marginEnd="@dimen/vvfx_space_m" />
+
+    <!-- Zone 4: smart panel (height set in code, ~22%, collapsible) -->
+    <com.vvfx.core.ui.DragHandleView
+        android:id="@+id/panelHandle"
+        android:layout_width="match_parent"
+        android:layout_height="18dp"
+        android:contentDescription="Resize panel" />
+
+    <FrameLayout
+        android:id="@+id/panelContainer"
+        android:layout_width="match_parent"
+        android:layout_height="180dp"
+        android:layout_marginStart="@dimen/vvfx_space_m"
+        android:layout_marginEnd="@dimen/vvfx_space_m"
+        android:background="@drawable/vvfx_panel_bg" />
+
+    <!-- Zone 5: tools + timeline (fills the rest, ~35%) -->
+    <HorizontalScrollView
+        android:id="@+id/toolsScroll"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="@dimen/vvfx_space_xs"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/toolsRow"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/vvfx_space_s"
+            android:paddingEnd="@dimen/vvfx_space_s" />
+    </HorizontalScrollView>
+
+    <FrameLayout
+        android:id="@+id/timelineFrame"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <com.vvfx.feature.timeline.TimelineView
+            android:id="@+id/timeline"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.vvfx.feature.timeline.PlayheadView
+            android:id="@+id/playhead"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+</LinearLayout>

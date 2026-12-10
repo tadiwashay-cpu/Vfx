@@ -1,0 +1,308 @@
+package com.vvfx.core.model
+
+import kotlin.math.abs
+
+enum class TrimEdge { START, END }
+
+/**
+ * Pure editing operations on a [Project]. Every function returns a new project (or the same
+ * instance when the edit is not possible) so the editor can keep an undo history of snapshots.
+ */
+object TimelineEditor {
+
+    // region Main layer ---------------------------------------------------------------------------
+
+    /** Re-lays main-layer clips back to back from zero, keeping their order. */
+    fun repackMain(project: Project): Project = updateLayer(project, project.mainLayer.id) { layer ->
+        var t = 0L
+        layer.copy(
+            clips = layer.clips.sortedBy { it.startUs }.map { c ->
+                val moved = c.withStart(t)
+                t += c.durationUs
+                moved
+            },
+        )
+    }
+
+    /**
+     * Inserts media on the main layer at the clip boundary nearest [atUs] (the end when null).
+     * Returns the project and the ids of the inserted clips.
+     */
+    fun insertMedia(project: Project, media: List<MediaInfo>, atUs: Long?, newId: () -> String = Ids::new): Pair<Project, List<String>> {
+        if (media.isEmpty()) return project to emptyList()
+        val main = project.mainLayer
+        val sorted = main.clips.sortedBy { it.startUs }
+        val insertIndex = if (atUs == null) sorted.size else boundaryIndex(sorted, atUs)
+        val ids = mutableListOf<String>()
+        val newClips = media.map { m ->
+            val id = newId()
+            ids += id
+            MediaClip(
+                id = id,
+                uri = m.uri,
+                name = m.name,
+                startUs = 0,
+                sourceDurationUs = m.durationUs,
+                width = m.width,
+                height = m.height,
+                hasAudio = m.hasAudio,
+                graph = NodeGraph.default(newId),
+            )
+        }
+        val combined = sorted.toMutableList().apply { addAll(insertIndex, newClips) }
+        // Encode order into start times so repack keeps it.
+        var t = 0L
+        val ordered = combined.map { c -> c.withStart(t).also { t += c.durationUs } }
+        return repackMain(updateLayer(project, main.id) { it.copy(clips = ordered) }) to ids
+    }
+
+    /** Index of the clip boundary closest to [timeUs]. */
+    private fun boundaryIndex(sorted: List<Clip>, timeUs: Long): Int {
+        if (sorted.isEmpty()) return 0
+        var best = 0
+        var bestDist = Long.MAX_VALUE
+        for (i in 0..sorted.size) {
+            val edge = if (i < sorted.size) sorted[i].startUs else sorted.last().endUs
+            val d = abs(edge - timeUs)
+            if (d < bestDist) { best = i; bestDist = d }
+        }
+        return best
+    }
+
+    // endregion
+
+    // region Adding clips to free layers ----------------------------------------------------------
+
+    /**
+     * Places [clip] on a layer of [type], using the first layer with room at the clip's time range
+     * and creating a new layer above the others when every existing one is occupied.
+     */
+    fun addClip(project: Project, type: LayerType, clip: Clip, newId: () -> String = Ids::new): Project {
+        require(type != LayerType.VIDEO) { "Use insertMedia for the main layer" }
+        val target = project.layers.firstOrNull { it.type == type && !it.locked && it.isFree(clip.startUs, clip.endUs) }
+        if (target != null) {
+            return updateLayer(project, target.id) { it.copy(clips = (it.clips + clip).sortedBy { c -> c.startUs }) }
+        }
+        val count = project.layers.count { it.type == type } + 1
+        val layer = Layer(newId(), "${type.label} $count", type, clips = listOf(clip))
+        return project.copy(layers = insertLayerOrdered(project.layers, layer))
+    }
+
+    /** Keeps the conventional stacking: text, FX, video, audio (top to bottom). */
+    private fun insertLayerOrdered(layers: List<Layer>, layer: Layer): List<Layer> {
+        val order = listOf(LayerType.TEXT, LayerType.EFFECT, LayerType.VIDEO, LayerType.AUDIO)
+        val rank = order.indexOf(layer.type)
+        val idx = layers.indexOfLast { order.indexOf(it.type) <= rank }
+        return layers.toMutableList().apply { add(idx + 1, layer) }
+    }
+
+    // endregion
+
+    // region Moving -------------------------------------------------------------------------------
+
+    /**
+     * Moves a clip. On the main layer the clip is re-ordered by where its centre lands; on other
+     * layers it is placed at [newStartUs] on [targetLayerId] (or its own layer) if that span is free.
+     * Returns null when the drop is not allowed so the UI can snap back.
+     */
+    fun moveClip(project: Project, clipId: String, newStartUs: Long, targetLayerId: String? = null): Project? {
+        val source = project.layerOf(clipId) ?: return null
+        if (source.locked) return null
+        val clip = source.clips.first { it.id == clipId }
+        if (source.isMain) {
+            val others = source.clips.filter { it.id != clipId }.sortedBy { it.startUs }
+            val centre = newStartUs + clip.durationUs / 2
+            val index = others.indexOfFirst { centre < it.startUs + it.durationUs / 2 }.let { if (it < 0) others.size else it }
+            val reordered = others.toMutableList().apply { add(index, clip) }
+            var t = 0L
+            return updateLayer(project, source.id) { l -> l.copy(clips = reordered.map { c -> c.withStart(t).also { t += c.durationUs } }) }
+        }
+        val target = targetLayerId?.let(project::layer) ?: source
+        if (target.locked || target.type != source.type) return null
+        val start = newStartUs.coerceAtLeast(0)
+        if (!target.isFree(start, start + clip.durationUs, ignoreId = clipId)) return null
+        val moved = clip.withStart(start)
+        var p = updateLayer(project, source.id) { l -> l.copy(clips = l.clips.filter { it.id != clipId }) }
+        p = updateLayer(p, target.id) { l -> l.copy(clips = (l.clips + moved).sortedBy { it.startUs }) }
+        return removeEmptyLayers(p)
+    }
+
+    // endregion
+
+    // region Trimming -----------------------------------------------------------------------------
+
+    /**
+     * Moves a clip edge to [edgeTimelineUs]. Media clips are limited by their source length.
+     * Main-layer trims ripple the following clips; other layers must stay free of overlaps.
+     */
+    fun trimClip(project: Project, clipId: String, edge: TrimEdge, edgeTimelineUs: Long): Project {
+        val layer = project.layerOf(clipId) ?: return project
+        if (layer.locked) return project
+        val clip = layer.clips.first { it.id == clipId }
+        val neighbours = layer.clips.filter { it.id != clipId }
+        val trimmed: Clip = when (clip) {
+            is MediaClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = layer.isMain).let { (inUs, outUs, start) ->
+                val deltaIn = inUs - clip.trimInUs
+                clip.copy(trimInUs = inUs, trimOutUs = outUs, startUs = start, transform = clip.transform.map { it.shiftedAndClipped(-deltaIn, outUs - inUs) })
+            }
+            is AudioClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = false).let { (inUs, outUs, start) ->
+                clip.copy(trimInUs = inUs, trimOutUs = outUs, startUs = start)
+            }
+            is TextClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) ->
+                val delta = start - clip.startUs
+                clip.copy(startUs = start, durationUs = dur, transform = clip.transform.map { it.shiftedAndClipped(-delta, dur) })
+            }
+            is EffectClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) -> clip.copy(startUs = start, durationUs = dur) }
+        }
+        if (!layer.isMain) {
+            // Clamp against neighbours instead of overlapping them.
+            val prevEnd = neighbours.filter { it.endUs <= clip.startUs }.maxOfOrNull { it.endUs } ?: 0L
+            val nextStart = neighbours.filter { it.startUs >= clip.endUs }.minOfOrNull { it.startUs } ?: Long.MAX_VALUE
+            if (trimmed.startUs < prevEnd || trimmed.endUs > nextStart) {
+                val clampedEdge = if (edge == TrimEdge.START) maxOf(edgeTimelineUs, prevEnd) else minOf(edgeTimelineUs, nextStart)
+                if (clampedEdge == edgeTimelineUs) return project
+                return trimClip(project, clipId, edge, clampedEdge)
+            }
+        }
+        val p = updateLayer(project, layer.id) { l -> l.copy(clips = l.clips.map { if (it.id == clipId) trimmed else it }) }
+        return if (layer.isMain) repackMain(p) else p
+    }
+
+    private data class SourceTrim(val inUs: Long, val outUs: Long, val startUs: Long)
+
+    private fun trimSource(clip: Clip, edge: TrimEdge, edgeUs: Long, sourceDur: Long, ripple: Boolean): SourceTrim {
+        val inUs = when (clip) { is MediaClip -> clip.trimInUs; is AudioClip -> clip.trimInUs; else -> 0 }
+        val outUs = when (clip) { is MediaClip -> clip.trimOutUs; is AudioClip -> clip.trimOutUs; else -> clip.durationUs }
+        return when (edge) {
+            TrimEdge.START -> {
+                val delta = edgeUs - clip.startUs
+                val newIn = (inUs + delta).coerceIn(0, outUs - MIN_CLIP_US)
+                val start = if (ripple) clip.startUs else (clip.startUs + (newIn - inUs)).coerceAtLeast(0)
+                SourceTrim(newIn, outUs, start)
+            }
+            TrimEdge.END -> {
+                val newOut = (outUs + (edgeUs - clip.endUs)).coerceIn(inUs + MIN_CLIP_US, sourceDur)
+                SourceTrim(inUs, newOut, clip.startUs)
+            }
+        }
+    }
+
+    private fun trimFree(clip: Clip, edge: TrimEdge, edgeUs: Long): Pair<Long, Long> = when (edge) {
+        TrimEdge.START -> {
+            val start = edgeUs.coerceIn(0, clip.endUs - MIN_CLIP_US)
+            start to clip.endUs - start
+        }
+        TrimEdge.END -> clip.startUs to (edgeUs - clip.startUs).coerceAtLeast(MIN_CLIP_US)
+    }
+
+    // endregion
+
+    // region Split / delete / duplicate -------------------------------------------------------------
+
+    /** Splits the clip under [atUs] into two. Returns the project and the id of the right half. */
+    fun splitClip(project: Project, clipId: String, atUs: Long, newId: () -> String = Ids::new): Pair<Project, String?> {
+        val layer = project.layerOf(clipId) ?: return project to null
+        if (layer.locked) return project to null
+        val clip = layer.clips.first { it.id == clipId }
+        val offset = atUs - clip.startUs
+        if (offset < MIN_CLIP_US || clip.durationUs - offset < MIN_CLIP_US) return project to null
+        val rightId = newId()
+        val (left, right) = when (clip) {
+            is MediaClip -> clip.copy(
+                trimOutUs = clip.trimInUs + offset,
+                fadeOutUs = 0,
+                transform = clip.transform.map { it.shiftedAndClipped(0, offset) },
+            ) to clip.copy(
+                id = rightId,
+                startUs = atUs,
+                trimInUs = clip.trimInUs + offset,
+                fadeInUs = 0,
+                transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) },
+                graph = clip.graph.withFreshIds(newId),
+            )
+            is AudioClip -> clip.copy(trimOutUs = clip.trimInUs + offset, fadeOutUs = 0) to
+                clip.copy(id = rightId, startUs = atUs, trimInUs = clip.trimInUs + offset, fadeInUs = 0)
+            is TextClip -> clip.copy(durationUs = offset, transform = clip.transform.map { it.shiftedAndClipped(0, offset) }) to
+                clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) })
+            is EffectClip -> clip.copy(durationUs = offset) to
+                clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, graph = clip.graph.withFreshIds(newId))
+        }
+        val p = updateLayer(project, layer.id) { l ->
+            l.copy(clips = l.clips.flatMap { if (it.id == clipId) listOf(left, right) else listOf(it) }.sortedBy { it.startUs })
+        }
+        return p to rightId
+    }
+
+    fun deleteClip(project: Project, clipId: String): Project {
+        val layer = project.layerOf(clipId) ?: return project
+        if (layer.locked) return project
+        val p = updateLayer(project, layer.id) { l -> l.copy(clips = l.clips.filter { it.id != clipId }) }
+        return removeEmptyLayers(if (layer.isMain) repackMain(p) else p)
+    }
+
+    /** Duplicates a clip right after itself (main layer) or on a free layer. Returns the new id. */
+    fun duplicateClip(project: Project, clipId: String, newId: () -> String = Ids::new): Pair<Project, String?> {
+        val layer = project.layerOf(clipId) ?: return project to null
+        val clip = layer.clips.first { it.id == clipId }
+        val id = newId()
+        val copy: Clip = when (clip) {
+            is MediaClip -> clip.copy(id = id, startUs = clip.endUs, graph = clip.graph.withFreshIds(newId))
+            is AudioClip -> clip.copy(id = id, startUs = clip.endUs)
+            is TextClip -> clip.copy(id = id, startUs = clip.endUs)
+            is EffectClip -> clip.copy(id = id, startUs = clip.endUs, graph = clip.graph.withFreshIds(newId))
+        }
+        if (layer.isMain) {
+            val sorted = layer.clips.sortedBy { it.startUs }.toMutableList()
+            sorted.add(sorted.indexOfFirst { it.id == clipId } + 1, copy)
+            var t = 0L
+            return updateLayer(project, layer.id) { l -> l.copy(clips = sorted.map { c -> c.withStart(t).also { t += c.durationUs } }) } to id
+        }
+        val p = if (layer.isFree(copy.startUs, copy.endUs)) {
+            updateLayer(project, layer.id) { l -> l.copy(clips = (l.clips + copy).sortedBy { it.startUs }) }
+        } else {
+            addClip(project, layer.type, copy, newId)
+        }
+        return p to id
+    }
+
+    // endregion
+
+    // region Generic updates --------------------------------------------------------------------------
+
+    fun updateLayer(project: Project, layerId: String, block: (Layer) -> Layer): Project =
+        project.copy(layers = project.layers.map { if (it.id == layerId) block(it) else it })
+
+    fun updateClip(project: Project, clipId: String, block: (Clip) -> Clip): Project {
+        val layer = project.layerOf(clipId) ?: return project
+        val p = updateLayer(project, layer.id) { l -> l.copy(clips = l.clips.map { if (it.id == clipId) block(it) else it }) }
+        return if (layer.isMain) repackMain(p) else p
+    }
+
+    fun removeEmptyLayers(project: Project): Project =
+        project.copy(layers = project.layers.filter { it.isMain || it.clips.isNotEmpty() })
+
+    fun deleteLayer(project: Project, layerId: String): Project {
+        val layer = project.layer(layerId) ?: return project
+        if (layer.isMain) return project
+        return project.copy(layers = project.layers.filter { it.id != layerId })
+    }
+
+    // endregion
+
+    // region Snapping ---------------------------------------------------------------------------------
+
+    /** Clip edges (excluding [excludeClipId]), zero and the playhead are snap targets. */
+    fun snapPoints(project: Project, excludeClipId: String?, playheadUs: Long): List<Long> {
+        val points = mutableListOf(0L, playheadUs)
+        project.allClips.filter { it.id != excludeClipId }.forEach { points += it.startUs; points += it.endUs }
+        return points.distinct()
+    }
+
+    /** Returns the snapped time, or [timeUs] when nothing is within [toleranceUs]. */
+    fun snap(timeUs: Long, points: List<Long>, toleranceUs: Long): Long {
+        val nearest = points.minByOrNull { abs(it - timeUs) } ?: return timeUs
+        return if (abs(nearest - timeUs) <= toleranceUs) nearest else timeUs
+    }
+
+    // endregion
+}

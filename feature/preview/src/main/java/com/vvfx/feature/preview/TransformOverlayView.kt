@@ -1,0 +1,304 @@
+package com.vvfx.feature.preview
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.AttributeSet
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import com.vvfx.core.model.Clip
+import com.vvfx.core.model.FrameRecipes
+import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.Project
+import com.vvfx.core.model.TextClip
+import com.vvfx.core.model.TransformProperty
+import com.vvfx.core.model.TransformValues
+import com.vvfx.core.ui.VvfxColors
+import com.vvfx.core.ui.dp
+import com.vvfx.core.ui.sp
+import com.vvfx.feature.effects.text.TextEngine
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * Draws the selection box of the selected visual clip over the preview and turns gestures into
+ * transform edits: one finger moves, two fingers scale and rotate. Position snaps to the canvas
+ * centre lines and rotation to right angles, with haptic ticks.
+ *
+ * The view's bounds must be the displayed canvas (the preview surface).
+ */
+class TransformOverlayView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : View(context, attrs) {
+
+    interface Listener {
+        fun onTransformChanged(clipId: String, values: TransformValues, final: Boolean)
+        fun onTapClip(clipId: String?)
+        fun onDoubleTapClip(clipId: String)
+    }
+
+    var listener: Listener? = null
+
+    private var project: Project? = null
+    private var positionUs = 0L
+    private var selectedClipId: String? = null
+    private val textEngine = TextEngine()
+
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+        color = VvfxColors.CYAN
+    }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = VvfxColors.CYAN }
+    private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+        color = VvfxColors.BG_PRIMARY
+    }
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+        color = VvfxColors.withAlpha(VvfxColors.CYAN, 0.8f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
+    }
+    private val rect = RectF()
+
+    fun bind(project: Project?, positionUs: Long, selectedClipId: String?) {
+        if (gestureActive) {
+            // Keep the box under the fingers; the editor echoes the same values back anyway.
+            this.project = project
+            return
+        }
+        this.project = project
+        this.positionUs = positionUs
+        this.selectedClipId = selectedClipId
+        invalidate()
+    }
+
+    private data class Target(val clip: Clip, val values: TransformValues)
+
+    /** The selected clip if it is visible at the playhead and has a transform. */
+    private fun target(): Target? {
+        val p = project ?: return null
+        val clip = selectedClipId?.let(p::clip) ?: return null
+        if (!clip.contains(positionUs)) return null
+        return when (clip) {
+            is MediaClip -> if (p.layerOf(clip.id)?.isMain == true) Target(clip, clip.transform.evaluate(clip.localTime(positionUs))) else null
+            is TextClip -> Target(clip, clip.transform.evaluate(clip.localTime(positionUs)))
+            else -> null
+        }
+    }
+
+    /** Box (centre, unrotated size, rotation) of [clip] drawn with [values], in view pixels. */
+    private fun boxOf(clip: Clip, values: TransformValues): FloatArray? {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0 || h <= 0) return null
+        return when (clip) {
+            is MediaClip -> {
+                val canvasAspect = w / h
+                val srcAspect = if (clip.width > 0 && clip.height > 0) clip.width.toFloat() / clip.height else canvasAspect
+                val (cw, ch) = if (srcAspect > canvasAspect) w to w / srcAspect else h * srcAspect to h
+                floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, cw * values.scale, ch * values.scale, values.rotationDeg)
+            }
+            is TextClip -> {
+                val draw = FrameRecipes.build(project ?: return null, positionUs).texts.firstOrNull { it.clip.id == clip.id }
+                    ?.copy(transform = values) ?: return null
+                val pl = textEngine.placement(draw, width, height)
+                floatArrayOf(pl.centerX, pl.centerY, pl.width * pl.scale, pl.height * pl.scale, pl.rotationDeg)
+            }
+            else -> null
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val t = target() ?: return
+        val values = if (gestureActive) liveValues else t.values
+        val box = boxOf(t.clip, values) ?: return
+        if (snappedX) canvas.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), guidePaint)
+        if (snappedY) canvas.drawLine(0f, height / 2f, width.toFloat(), height / 2f, guidePaint)
+        canvas.save()
+        canvas.translate(box[0], box[1])
+        canvas.rotate(box[4])
+        rect.set(-box[2] / 2, -box[3] / 2, box[2] / 2, box[3] / 2)
+        canvas.drawRect(rect, boxPaint)
+        val r = dp(4.5f)
+        for ((x, y) in listOf(rect.left to rect.top, rect.right to rect.top, rect.left to rect.bottom, rect.right to rect.bottom)) {
+            canvas.drawCircle(x, y, r, handlePaint)
+            canvas.drawCircle(x, y, r, handleStroke)
+        }
+        canvas.restore()
+        if (gestureActive && rotating) {
+            val label = "${values.rotationDeg.roundToInt()}°  ×${"%.2f".format(values.scale)}"
+            handlePaint.textSize = context.sp(11f)
+            canvas.drawText(label, dp(8f), height - dp(10f), handlePaint)
+        }
+    }
+
+    // region Gestures -------------------------------------------------------------------------------
+
+    private var gestureActive = false
+    private var rotating = false
+    private var gestureClipId: String? = null
+    private var startValues = TransformValues.IDENTITY
+    private var liveValues = TransformValues.IDENTITY
+    private var downX = 0f
+    private var downY = 0f
+    private var startSpan = 0f
+    private var startAngle = 0f
+    private var startFocusX = 0f
+    private var startFocusY = 0f
+    private var pinchBaseValues = TransformValues.IDENTITY
+    private var moved = false
+    private var snappedX = false
+    private var snappedY = false
+    private var snappedRot = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+    private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            listener?.onTapClip(hitTest(e.x, e.y))
+            return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            val id = hitTest(e.x, e.y) ?: return false
+            if (project?.clip(id) is TextClip) listener?.onDoubleTapClip(id)
+            return true
+        }
+    })
+
+    /** Topmost text under the finger, else the main clip at the playhead. */
+    private fun hitTest(x: Float, y: Float): String? {
+        val p = project ?: return null
+        val recipe = FrameRecipes.build(p, positionUs)
+        for (draw in recipe.texts.asReversed()) {
+            if (textEngine.placement(draw, width, height).contains(x, y)) return draw.clip.id
+        }
+        return p.mainClipAt(positionUs)?.id
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        tapDetector.onTouchEvent(e)
+        val target = target()
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                downX = e.x
+                downY = e.y
+                moved = false
+                rotating = false
+                gestureClipId = target?.clip?.id
+                if (target != null) {
+                    startValues = target.values
+                    liveValues = target.values
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> if (gestureClipId != null && e.pointerCount == 2) {
+                startPinch(e)
+                rotating = true
+                moved = true
+                gestureActive = true
+            }
+            MotionEvent.ACTION_POINTER_UP -> if (gestureClipId != null && e.pointerCount == 2) {
+                // Continue as a one-finger move from the remaining finger.
+                val remaining = if (e.actionIndex == 0) 1 else 0
+                startValues = liveValues
+                downX = e.getX(remaining)
+                downY = e.getY(remaining)
+                rotating = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val id = gestureClipId ?: return true
+                if (e.pointerCount >= 2 && rotating) {
+                    updatePinch(e)
+                } else if (!rotating) {
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (!moved && hypot(dx, dy) < touchSlop) return true
+                    moved = true
+                    gestureActive = true
+                    liveValues = snapPosition(startValues.copy(x = startValues.x + dx / width, y = startValues.y + dy / height))
+                }
+                listener?.onTransformChanged(id, liveValues, final = false)
+                invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val id = gestureClipId
+                if (id != null && gestureActive) listener?.onTransformChanged(id, liveValues, final = true)
+                gestureActive = false
+                gestureClipId = null
+                rotating = false
+                snappedX = false
+                snappedY = false
+                snappedRot = false
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    private fun startPinch(e: MotionEvent) {
+        pinchBaseValues = liveValues
+        startSpan = hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0)).coerceAtLeast(1f)
+        startAngle = Math.toDegrees(atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+        startFocusX = (e.getX(0) + e.getX(1)) / 2
+        startFocusY = (e.getY(0) + e.getY(1)) / 2
+    }
+
+    private fun updatePinch(e: MotionEvent) {
+        val span = hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0)).coerceAtLeast(1f)
+        val angle = Math.toDegrees(atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+        val fx = (e.getX(0) + e.getX(1)) / 2
+        val fy = (e.getY(0) + e.getY(1)) / 2
+        val scale = (pinchBaseValues.scale * span / startSpan).coerceIn(TransformProperty.SCALE.min, TransformProperty.SCALE.max)
+        var rotation = normalizeDegrees(pinchBaseValues.rotationDeg + (angle - startAngle))
+        val nearest = (rotation / 90f).roundToInt() * 90f
+        val snapRot = abs(rotation - nearest) < 3f
+        if (snapRot) rotation = nearest
+        if (snapRot && !snappedRot) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        snappedRot = snapRot
+        liveValues = snapPosition(
+            pinchBaseValues.copy(
+                x = pinchBaseValues.x + (fx - startFocusX) / width,
+                y = pinchBaseValues.y + (fy - startFocusY) / height,
+                scale = scale,
+                rotationDeg = normalizeDegrees(rotation).coerceIn(TransformProperty.ROTATION.min, TransformProperty.ROTATION.max),
+            ),
+        )
+    }
+
+    private fun normalizeDegrees(d: Float): Float {
+        var v = d % 360f
+        if (v > 180f) v -= 360f
+        if (v < -180f) v += 360f
+        return v
+    }
+
+    private fun snapPosition(v: TransformValues): TransformValues {
+        val tol = SNAP_FRACTION
+        val sx = abs(v.x) < tol
+        val sy = abs(v.y) < tol
+        if ((sx && !snappedX) || (sy && !snappedY)) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        snappedX = sx
+        snappedY = sy
+        return v.copy(
+            x = (if (sx) 0f else v.x).coerceIn(TransformProperty.POSITION_X.min, TransformProperty.POSITION_X.max),
+            y = (if (sy) 0f else v.y).coerceIn(TransformProperty.POSITION_Y.min, TransformProperty.POSITION_Y.max),
+        )
+    }
+
+    // endregion
+
+    companion object {
+        private const val SNAP_FRACTION = 0.015f
+    }
+}

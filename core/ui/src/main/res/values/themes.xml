@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Vvfx" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/vvfx_accent_cyan</item>
+        <item name="colorOnPrimary">@color/vvfx_bg_primary</item>
+        <item name="colorPrimaryContainer">@color/vvfx_accent_cyan_dim</item>
+        <item name="colorOnPrimaryContainer">@color/vvfx_text_primary</item>
+        <item name="colorSecondary">@color/vvfx_accent_amber</item>
+        <item name="colorOnSecondary">@color/vvfx_bg_primary</item>
+        <item name="colorError">@color/vvfx_accent_red</item>
+        <item name="colorSurface">@color/vvfx_bg_surface</item>
+        <item name="colorOnSurface">@color/vvfx_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/vvfx_text_secondary</item>
+        <item name="colorSurfaceContainer">@color/vvfx_bg_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/vvfx_bg_elevated</item>
+        <item name="colorSurfaceContainerHighest">@color/vvfx_bg_elevated</item>
+        <item name="colorOutline">@color/vvfx_border</item>
+        <item name="colorOutlineVariant">@color/vvfx_border</item>
+        <item name="android:colorBackground">@color/vvfx_bg_primary</item>
+        <item name="android:windowBackground">@color/vvfx_bg_primary</item>
+        <item name="android:statusBarColor">@color/vvfx_bg_primary</item>
+        <item name="android:navigationBarColor">@color/vvfx_bg_primary</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColorPrimary">@color/vvfx_text_primary</item>
+        <item name="android:textColorSecondary">@color/vvfx_text_secondary</item>
+        <item name="colorControlNormal">@color/vvfx_text_primary</item>
+        <item name="colorControlHighlight">@color/vvfx_bg_pressed</item>
+        <item name="sliderStyle">@style/Widget.Vvfx.Slider</item>
+        <item name="chipStyle">@style/Widget.Vvfx.Chip</item>
+        <item name="materialButtonStyle">@style/Widget.Vvfx.Button</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.Vvfx.BottomSheetDialog</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Vvfx.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.Vvfx.BottomSheetDialog" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.Vvfx.BottomSheet</item>
+        <item name="android:navigationBarColor">@color/vvfx_bg_surface</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+    </style>
+
+    <style name="Widget.Vvfx.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/vvfx_bg_surface</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.Vvfx.Sheet</item>
+        <item name="android:elevation">0dp</item>
+    </style>
+
+    <style name="ShapeAppearance.Vvfx.Sheet" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">@dimen/vvfx_radius_sheet</item>
+        <item name="cornerSizeTopRight">@dimen/vvfx_radius_sheet</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+    <style name="ThemeOverlay.Vvfx.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/vvfx_bg_elevated</item>
+        <item name="colorSurfaceContainerHigh">@color/vvfx_bg_elevated</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.Vvfx.Panel</item>
+    </style>
+
+    <style name="ShapeAppearance.Vvfx.Panel" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">@dimen/vvfx_radius_panel</item>
+    </style>
+
+    <style name="ShapeAppearance.Vvfx.Button" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">@dimen/vvfx_radius_button</item>
+    </style>
+</resources>

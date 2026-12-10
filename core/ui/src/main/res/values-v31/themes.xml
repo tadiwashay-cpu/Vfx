@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+: blur the editor behind modal sheets. -->
+    <style name="ThemeOverlay.Vvfx.BottomSheetDialog" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.Vvfx.BottomSheet</item>
+        <item name="android:navigationBarColor">@color/vvfx_bg_surface</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">24dp</item>
+    </style>
+</resources>

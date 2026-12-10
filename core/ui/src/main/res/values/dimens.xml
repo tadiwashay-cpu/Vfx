@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="vvfx_top_bar_height">56dp</dimen>
+    <dimen name="vvfx_mode_switcher_height">40dp</dimen>
+    <dimen name="vvfx_radius_panel">12dp</dimen>
+    <dimen name="vvfx_radius_clip">8dp</dimen>
+    <dimen name="vvfx_radius_button">4dp</dimen>
+    <dimen name="vvfx_radius_sheet">20dp</dimen>
+    <dimen name="vvfx_icon">24dp</dimen>
+    <dimen name="vvfx_icon_button">40dp</dimen>
+    <dimen name="vvfx_border_width">1dp</dimen>
+    <dimen name="vvfx_space_xs">4dp</dimen>
+    <dimen name="vvfx_space_s">8dp</dimen>
+    <dimen name="vvfx_space_m">12dp</dimen>
+    <dimen name="vvfx_space_l">16dp</dimen>
+    <dimen name="vvfx_space_xl">24dp</dimen>
+    <dimen name="vvfx_layer_row_collapsed">48dp</dimen>
+    <dimen name="vvfx_layer_row_expanded">96dp</dimen>
+</resources>

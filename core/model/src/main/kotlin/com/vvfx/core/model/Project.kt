@@ -1,0 +1,147 @@
+package com.vvfx.core.model
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+object Ids {
+    fun new(): String = UUID.randomUUID().toString()
+}
+
+@Serializable
+enum class LayerType(val label: String) {
+    VIDEO("Video"),
+    TEXT("Text"),
+    EFFECT("FX"),
+    AUDIO("Audio"),
+}
+
+@Serializable
+data class Layer(
+    val id: String,
+    val name: String,
+    val type: LayerType,
+    val clips: List<Clip> = emptyList(),
+    /** The main video layer is magnetic: its clips always sit back to back from time zero. */
+    val isMain: Boolean = false,
+    val muted: Boolean = false,
+    val solo: Boolean = false,
+    val locked: Boolean = false,
+    val hidden: Boolean = false,
+    val volume: Float = 1f,
+    /** Stereo pan, -1 (left) .. 1 (right). */
+    val pan: Float = 0f,
+    val expanded: Boolean = false,
+) {
+    val hasAudio: Boolean get() = type == LayerType.AUDIO || (type == LayerType.VIDEO && clips.any { (it as? MediaClip)?.hasAudio == true })
+
+    fun clipAt(timelineUs: Long): Clip? = clips.firstOrNull { it.contains(timelineUs) }
+
+    /** True if [startUs, endUs) is free of clips other than [ignoreId]. */
+    fun isFree(startUs: Long, endUs: Long, ignoreId: String? = null): Boolean =
+        clips.none { it.id != ignoreId && it.startUs < endUs && startUs < it.endUs }
+}
+
+/** Output frame shape. */
+@Serializable
+enum class Canvas(val ratioW: Int, val ratioH: Int, val label: String) {
+    PORTRAIT_9_16(9, 16, "9:16"),
+    LANDSCAPE_16_9(16, 9, "16:9"),
+    SQUARE_1_1(1, 1, "1:1"),
+    PORTRAIT_4_5(4, 5, "4:5"),
+    CINEMA_21_9(21, 9, "21:9");
+
+    val aspect: Float get() = ratioW.toFloat() / ratioH
+
+    /** Even-sized frame dimensions whose short side is [shortSide] pixels. */
+    fun sizeForShortSide(shortSide: Int): Pair<Int, Int> {
+        fun even(v: Float) = (v.toInt() / 2) * 2
+        return if (ratioW <= ratioH) {
+            shortSide to even(shortSide * ratioH.toFloat() / ratioW)
+        } else {
+            even(shortSide * ratioW.toFloat() / ratioH) to shortSide
+        }
+    }
+}
+
+@Serializable
+data class Project(
+    val id: String,
+    val name: String,
+    val canvas: Canvas = Canvas.PORTRAIT_9_16,
+    val fps: Int = 30,
+    val layers: List<Layer>,
+    val masterVolume: Float = 1f,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+) {
+    val mainLayer: Layer get() = layers.first { it.isMain }
+
+    /** The program length is defined by the main layer, like a primary storyline. */
+    val durationUs: Long get() = mainLayer.clips.maxOfOrNull { it.endUs } ?: 0L
+
+    val allClips: Sequence<Clip> get() = layers.asSequence().flatMap { it.clips.asSequence() }
+
+    fun layer(id: String): Layer? = layers.firstOrNull { it.id == id }
+
+    fun layerOf(clipId: String): Layer? = layers.firstOrNull { l -> l.clips.any { it.id == clipId } }
+
+    fun clip(id: String): Clip? = allClips.firstOrNull { it.id == id }
+
+    fun mainClipAt(timelineUs: Long): MediaClip? = mainLayer.clipAt(timelineUs) as? MediaClip
+        ?: (mainLayer.clips.lastOrNull() as? MediaClip)?.takeIf { timelineUs >= it.endUs && timelineUs - it.endUs < 50_000 }
+
+    /** Effective gain of a layer after mute/solo/master. */
+    fun layerGain(layer: Layer): Float {
+        val anySolo = layers.any { it.solo && it.hasAudio }
+        return when {
+            layer.muted -> 0f
+            anySolo && !layer.solo -> 0f
+            else -> layer.volume * masterVolume
+        }
+    }
+
+    /** Signature of everything that affects which media the player must load. */
+    fun mediaSignature(): String = buildString {
+        mainLayer.clips.forEach { c -> if (c is MediaClip) append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append(';') }
+        layers.filter { it.type == LayerType.AUDIO }.forEach { l ->
+            append('#').append(l.id)
+            l.clips.sortedBy { it.startUs }.forEach { c ->
+                if (c is AudioClip) append(c.uri).append('|').append(c.startUs).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append(';')
+            }
+        }
+    }
+
+    companion object {
+        fun create(name: String, canvas: Canvas, now: Long): Project = Project(
+            id = Ids.new(),
+            name = name,
+            canvas = canvas,
+            layers = listOf(
+                Layer(Ids.new(), "Main", LayerType.VIDEO, isMain = true),
+            ),
+            createdAt = now,
+            updatedAt = now,
+        )
+    }
+}
+
+/** Metadata gathered when importing a file. */
+data class MediaInfo(
+    val uri: String,
+    val name: String,
+    val durationUs: Long,
+    val width: Int,
+    val height: Int,
+    val hasVideo: Boolean,
+    val hasAudio: Boolean,
+)
+
+/** Lightweight project row for the home screen. */
+data class ProjectSummary(
+    val id: String,
+    val name: String,
+    val canvas: Canvas,
+    val durationUs: Long,
+    val updatedAt: Long,
+    val thumbnailUri: String?,
+)
