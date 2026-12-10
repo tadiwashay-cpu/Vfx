@@ -27,4 +27,5 @@
     <color name="vvfx_clip_audio">#1A3A1A</color>
     <color name="vvfx_clip_text">#3A1A3A</color>
     <color name="vvfx_clip_effect">#3A2A0A</color>
+    <color name="vvfx_clip_null">#26262B</color>
 </resources>

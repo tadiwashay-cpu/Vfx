@@ -13,6 +13,26 @@ enum class LayerType(val label: String) {
     TEXT("Text"),
     EFFECT("FX"),
     AUDIO("Audio"),
+    NULL("Null"),
+}
+
+/** A named, coloured marker on the timeline ruler. */
+@Serializable
+data class Bookmark(
+    val id: String,
+    val timeUs: Long,
+    val name: String = "",
+    /** ARGB colour, normally one of [BookmarkColors.palette]. */
+    val color: Int = BookmarkColors.palette.first(),
+)
+
+object BookmarkColors {
+    /** Swatches offered in the bookmark editor: cyan, amber, red, green, violet, blue, orange, white. */
+    val palette: List<Int> = listOf(
+        0xFF00E5FF, 0xFFFFB300, 0xFFFF3B5C, 0xFF4CAF50, 0xFFB060B0, 0xFF3F8FB0, 0xFFFF7A1A, 0xFFFFFFFF,
+    ).map { it.toInt() }
+
+    val names: List<String> = listOf("Cyan", "Amber", "Red", "Green", "Violet", "Blue", "Orange", "White")
 }
 
 @Serializable
@@ -71,6 +91,7 @@ data class Project(
     val fps: Int = 30,
     val layers: List<Layer>,
     val masterVolume: Float = 1f,
+    val bookmarks: List<Bookmark> = emptyList(),
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
 ) {
@@ -86,6 +107,8 @@ data class Project(
     fun layerOf(clipId: String): Layer? = layers.firstOrNull { l -> l.clips.any { it.id == clipId } }
 
     fun clip(id: String): Clip? = allClips.firstOrNull { it.id == id }
+
+    fun bookmark(id: String): Bookmark? = bookmarks.firstOrNull { it.id == id }
 
     fun mainClipAt(timelineUs: Long): MediaClip? = mainLayer.clipAt(timelineUs) as? MediaClip
         ?: (mainLayer.clips.lastOrNull() as? MediaClip)?.takeIf { timelineUs >= it.endUs && timelineUs - it.endUs < 50_000 }

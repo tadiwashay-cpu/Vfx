@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <dimen name="vvfx_top_bar_height">56dp</dimen>
-    <dimen name="vvfx_mode_switcher_height">40dp</dimen>
+    <dimen name="vvfx_tool_bar_height">84dp</dimen>
     <dimen name="vvfx_radius_panel">12dp</dimen>
     <dimen name="vvfx_radius_clip">8dp</dimen>
     <dimen name="vvfx_radius_button">4dp</dimen>

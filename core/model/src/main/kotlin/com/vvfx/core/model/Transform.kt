@@ -82,4 +82,15 @@ data class Transform(
         TransformProperty.entries.flatMap { p -> this[p].keyframes.map { it.timeUs } }.distinct().sorted()
 
     val isAnimated: Boolean get() = TransformProperty.entries.any { this[it].isAnimated }
+
+    companion object {
+        /** An unanimated transform holding [v]. */
+        fun static(v: TransformValues): Transform = Transform(
+            positionX = AnimatableProperty(v.x),
+            positionY = AnimatableProperty(v.y),
+            scale = AnimatableProperty(v.scale),
+            rotation = AnimatableProperty(v.rotationDeg),
+            opacity = AnimatableProperty(v.opacity),
+        )
+    }
 }

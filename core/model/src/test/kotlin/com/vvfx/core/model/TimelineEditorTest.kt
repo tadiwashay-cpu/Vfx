@@ -139,7 +139,10 @@ class TimelineEditorTest {
     @Test fun projectJsonRoundTrip() {
         var p = projectWith(3)
         p = TimelineEditor.addClip(p, LayerType.TEXT, TextClip("t", 0, 1_000_000, "Hello", transform = Transform(scale = AnimatableProperty(1f, listOf(Keyframe(0, 1f), Keyframe(500_000, 2f))))), ids)
-        p = TimelineEditor.addClip(p, LayerType.EFFECT, EffectClip("e", 0, 1_000_000, graph = NodeGraph.default(ids).appendEffect(NodeType.GLITCH, "g")), ids)
+        p = TimelineEditor.addClip(p, LayerType.EFFECT, EffectClip("e", 0, 1_000_000, effects = listOf(Effect("g", EffectType.GLITCH))), ids)
+        p = TimelineEditor.addClip(p, LayerType.NULL, NullClip("n", 0, 1_000_000), ids)
+        p = TimelineEditor.updateClip(p, "t") { it.withParentId("n") }
+        p = TimelineEditor.addBookmark(p, 400_000, "bm", "Drop", BookmarkColors.palette[2])
         val decoded = ProjectJson.decode(ProjectJson.encode(p))
         assertEquals(p, decoded)
     }
@@ -147,11 +150,11 @@ class TimelineEditorTest {
     @Test fun frameRecipeCollectsActiveLayers() {
         var p = projectWith(3)
         val clipId = p.mainLayer.clips[0].id
-        p = TimelineEditor.updateClip(p, clipId) { (it as MediaClip).copy(graph = it.graph.appendEffect(NodeType.BLUR, "b")) }
+        p = TimelineEditor.updateClip(p, clipId) { (it as MediaClip).copy(effects = listOf(Effect("b", EffectType.BLUR), Effect("x", EffectType.INVERT, enabled = false))) }
         p = TimelineEditor.addClip(p, LayerType.TEXT, TextClip("t", 1_000_000, 1_000_000, "Hi"), ids)
         val r0 = FrameRecipes.build(p, 500_000)
         assertEquals(clipId, r0.clipId)
-        assertEquals(listOf(NodeType.BLUR), r0.nodes.map { it.type })
+        assertEquals(listOf(EffectType.BLUR), r0.effects.map { it.type })
         assertTrue(r0.texts.isEmpty())
         val r1 = FrameRecipes.build(p, 1_500_000)
         assertEquals(1, r1.texts.size)
@@ -164,5 +167,47 @@ class TimelineEditorTest {
             assertEquals(0, h % 2)
             assertEquals(1080, minOf(w, h))
         }
+    }
+
+    @Test fun extractAudioMakesAlignedAudioClipAndMutesVideo() {
+        var p = projectWith(2, 3)
+        val second = p.mainLayer.clips[1] as MediaClip
+        val (np, audioId) = TimelineEditor.extractAudio(p, second.id, ids)
+        assertNotNull(audioId)
+        val audio = np.clip(audioId!!) as AudioClip
+        assertEquals(second.startUs, audio.startUs)
+        assertEquals(second.trimInUs, audio.trimInUs)
+        assertEquals(second.trimOutUs, audio.trimOutUs)
+        assertEquals(second.uri, audio.uri)
+        assertTrue((np.clip(second.id) as MediaClip).muted)
+        assertEquals(LayerType.AUDIO, np.layerOf(audioId)!!.type)
+        // A clip without sound cannot be extracted.
+        p = TimelineEditor.updateClip(np, second.id) { (it as MediaClip).copy(hasAudio = false) }
+        assertNull(TimelineEditor.extractAudio(p, second.id, ids).second)
+    }
+
+    @Test fun bookmarksStaySortedAndSnap() {
+        var p = projectWith(5)
+        p = TimelineEditor.addBookmark(p, 3_000_000, "b1")
+        p = TimelineEditor.addBookmark(p, 1_000_000, "b2", "Intro", BookmarkColors.palette[1])
+        assertEquals(listOf("b2", "b1"), p.bookmarks.map { it.id })
+        p = TimelineEditor.moveBookmark(p, "b2", 4_000_000)
+        assertEquals(listOf("b1", "b2"), p.bookmarks.map { it.id })
+        p = TimelineEditor.moveBookmark(p, "b1", -5)
+        assertEquals(0L, p.bookmark("b1")!!.timeUs)
+        assertTrue(4_000_000L in TimelineEditor.snapPoints(p, null, 0))
+        assertEquals("b2", TimelineEditor.bookmarkNear(p, 4_020_000, 50_000)?.id)
+        p = TimelineEditor.deleteBookmark(p, "b2")
+        assertEquals(listOf("b1"), p.bookmarks.map { it.id })
+    }
+
+    @Test fun nullsCannotBeSplitAndDeletingOrphansChildren() {
+        var p = projectWith(4)
+        p = TimelineEditor.addClip(p, LayerType.NULL, NullClip("n", 0, 4_000_000), ids)
+        p = TimelineEditor.addClip(p, LayerType.TEXT, TextClip("t", 0, 2_000_000, "Hi", parentId = "n"), ids)
+        assertNull(TimelineEditor.splitClip(p, "n", 2_000_000, ids).second)
+        p = TimelineEditor.deleteClip(p, "n")
+        assertNull((p.clip("t") as TextClip).parentId)
+        assertTrue(p.layers.none { it.type == LayerType.NULL })
     }
 }

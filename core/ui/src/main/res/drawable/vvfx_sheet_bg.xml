@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bottom-half editor panel: surface fill, hairline border, 20dp top corners. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <solid android:color="@color/vvfx_border" />
+            <corners
+                android:topLeftRadius="@dimen/vvfx_radius_sheet"
+                android:topRightRadius="@dimen/vvfx_radius_sheet" />
+        </shape>
+    </item>
+    <item android:top="@dimen/vvfx_border_width">
+        <shape>
+            <solid android:color="@color/vvfx_bg_surface" />
+            <corners
+                android:topLeftRadius="@dimen/vvfx_radius_sheet"
+                android:topRightRadius="@dimen/vvfx_radius_sheet" />
+        </shape>
+    </item>
+</layer-list>

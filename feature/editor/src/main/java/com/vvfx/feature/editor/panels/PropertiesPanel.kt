@@ -13,6 +13,10 @@ import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.FontStyle
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.NullClip
+import com.vvfx.core.model.Parenting
+import com.vvfx.core.model.parentIdOrNull
+import com.vvfx.core.model.transformOrNull
 import com.vvfx.core.model.TextAlign
 import com.vvfx.core.model.TextAnimation
 import com.vvfx.core.model.TextClip
@@ -26,15 +30,21 @@ import com.vvfx.core.ui.dp
 import com.vvfx.core.ui.selectIndex
 import com.vvfx.feature.editor.EditorState
 import com.vvfx.feature.editor.EditorViewModel
+import com.vvfx.feature.editor.PanelKind
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import android.content.res.ColorStateList
 
 /**
- * Timeline-mode panel: properties of the selected clip (transform with keyframes, audio, fades,
- * text styling), or project settings when nothing is selected.
+ * Properties of the selected clip (transform with keyframes, parent, audio, fades, text styling),
+ * or project settings and bookmarks when nothing is selected.
  */
 class PropertiesPanel(
     context: Context,
     private val vm: EditorViewModel,
     private val onEditText: (clipId: String) -> Unit,
+    private val onRenameClip: (clipId: String) -> Unit,
+    private val onEditBookmark: (bookmarkId: String) -> Unit,
 ) : EditorPanel(context) {
 
     private val scroll = NestedScrollView(context).apply { isFillViewport = true }
@@ -62,6 +72,7 @@ class PropertiesPanel(
                 is TextClip -> buildText(clip)
                 is AudioClip -> buildAudio(clip)
                 is EffectClip -> buildEffect(clip)
+                is NullClip -> buildNull(clip)
             }
             scroll.scrollTo(0, 0)
         }
@@ -91,21 +102,108 @@ class PropertiesPanel(
         val (row, group) = context.chipRow(canvases.map { it.label }, 0) { vm.setCanvas(canvases[it]) }
         content.addView(row)
         updaters += { s, _, _ -> s.project?.let { group.selectIndex(canvases.indexOf(it.canvas)) } }
+        bookmarkSection()
         content.addView(
             context.bodyText("Tap a clip on the timeline to edit it. Long-press a clip to move it, drag its handles to trim, pinch the timeline to zoom.")
                 .withMargins(top = dp(14)),
         )
     }
 
+    private fun bookmarkSection() {
+        val head = context.horizontal()
+        head.addView(context.sectionLabel("Bookmarks"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(context.iconButton(UiR.drawable.ic_skip_start, "Previous bookmark") { vm.jumpBookmark(forward = false) })
+        head.addView(context.iconButton(UiR.drawable.ic_skip_end, "Next bookmark") { vm.jumpBookmark(forward = true) })
+        content.addView(head)
+        val hint = context.bodyText("Tap Bookmark in the bar to drop one at the playhead. Tap a flag on the ruler to rename or recolour it; drag it to move it.")
+        val group = ChipGroup(context).apply { chipSpacingHorizontal = dp(6) }
+        content.addView(group)
+        content.addView(hint)
+        var key: List<Any>? = null
+        updaters += { s, _, _ ->
+            val marks = s.project?.bookmarks.orEmpty()
+            val k = marks.map { listOf(it.id, it.name, it.color, it.timeUs) }
+            if (k != key) {
+                key = k
+                group.removeAllViews()
+                marks.forEachIndexed { i, b ->
+                    group.addView(
+                        Chip(context).apply {
+                            text = b.name.ifBlank { "Bookmark ${i + 1}" } + "  " + TimeFormat.short(b.timeUs)
+                            isCheckable = false
+                            chipIcon = androidx.core.content.ContextCompat.getDrawable(context, UiR.drawable.ic_bookmark)
+                            chipIconTint = ColorStateList.valueOf(b.color)
+                            chipIconSize = dp(16).toFloat()
+                            setOnClickListener { vm.seekTo(b.timeUs) }
+                            setOnLongClickListener { onEditBookmark(b.id); true }
+                        },
+                    )
+                }
+                group.visibility = if (marks.isEmpty()) View.GONE else View.VISIBLE
+            }
+        }
+    }
+
+    /** Chooses the null this clip follows. */
+    private fun parentSection(clipId: String) {
+        content.addView(context.sectionLabel("Parent"))
+        val group = ChipGroup(context).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            chipSpacingHorizontal = dp(6)
+        }
+        content.addView(group)
+        val hint = context.bodyText("").withMargins(top = dp(2)) as android.widget.TextView
+        content.addView(hint)
+        var key: List<Any?>? = null
+        updaters += { s, c, _ ->
+            val p = s.project
+            if (p != null && c != null) {
+                val candidates = Parenting.candidates(p, clipId)
+                val current = c.parentIdOrNull?.takeIf { id -> candidates.any { it.id == id } }
+                val k = candidates.map { it.id to it.name } + listOf(current)
+                if (k != key) {
+                    key = k
+                    group.removeAllViews()
+                    val options = listOf<NullClip?>(null) + candidates
+                    options.forEach { n ->
+                        group.addView(
+                            Chip(context).apply {
+                                text = n?.name ?: "None"
+                                isCheckable = true
+                                isChecked = n?.id == current
+                                id = View.generateViewId()
+                                setOnClickListener { vm.setParent(clipId, n?.id) }
+                            },
+                        )
+                    }
+                    hint.text = if (candidates.isEmpty()) {
+                        "Add a null from the bar, then pick it here to move this clip with it."
+                    } else {
+                        "Parented clips move, scale and rotate with their null."
+                    }
+                }
+            }
+        }
+    }
+
     private fun buildMedia(clip: MediaClip) {
         header(clip.displayName) { _, c -> (c as? MediaClip)?.let { "Video · ${TimeFormat.short(it.durationUs)} · ${it.width}×${it.height}" }.orEmpty() }
+        shortcuts(clip.id)
         transformSection(clip.id)
+        parentSection(clip.id)
         if (clip.hasAudio) {
             content.addView(context.sectionLabel("Audio"))
             val volume = context.propertyRow("Volume", 0f, 2f, 1f, format = ::formatPercent) { v, f -> vm.setClipVolume(clip.id, v, f) }
             content.addView(volume)
             val (muteRow, muteGroup) = context.chipRow(listOf("Sound on", "Muted"), 0) { vm.setClipMuted(clip.id, it == 1) }
             content.addView(muteRow)
+            val extract = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Extract audio to its own track"
+                setIconResource(UiR.drawable.ic_extract_audio)
+                setOnClickListener { vm.extractAudio(clip.id) }
+            }
+            content.addView(extract.withMargins(top = dp(6)))
             updaters += { _, c, _ ->
                 (c as? MediaClip)?.let {
                     volume.setValue(it.volume)
@@ -128,13 +226,58 @@ class PropertiesPanel(
     }
 
     private fun buildEffect(clip: EffectClip) {
-        header(clip.displayName) { _, c -> c?.let { "Adjustment · ${TimeFormat.short(it.durationUs)}" }.orEmpty() }
+        header(clip.displayName) { _, c -> c?.let { "Adjustment layer · ${TimeFormat.short(it.durationUs)}" }.orEmpty() }
+        shortcuts(clip.id)
         content.addView(
             context.bodyText(
-                "Everything under this clip on the main layer gets its grade and effects. " +
-                    "Open the Color tab to grade it and the Node Graph tab to add blur, glow, grain and more.",
+                "Everything below this layer gets its colour grade and effects while it plays. " +
+                    "Trim it on the timeline to choose where it starts and stops.",
             ).withMargins(top = dp(10)),
         )
+    }
+
+    /** Buttons that jump to this clip's colour and effect editors (and rename, where it has a name). */
+    private fun shortcuts(clipId: String) {
+        val row = context.horizontal()
+        fun add(label: String, icon: Int, action: () -> Unit) {
+            row.addView(
+                MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = label
+                    setIconResource(icon)
+                    iconSize = dp(16)
+                    insetTop = 0
+                    insetBottom = 0
+                    setOnClickListener { action() }
+                },
+                LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) },
+            )
+        }
+        add("Effects", UiR.drawable.ic_effect) { vm.select(clipId); vm.openPanel(PanelKind.EFFECTS) }
+        add("Color", UiR.drawable.ic_color) { vm.select(clipId); vm.openPanel(PanelKind.COLOR) }
+        if (vm.project?.clip(clipId) is EffectClip) add("Rename", UiR.drawable.ic_edit) { onRenameClip(clipId) }
+        content.addView(row.withMargins(top = dp(8)))
+    }
+
+    private fun buildNull(clip: NullClip) {
+        header(clip.displayName) { s, c ->
+            val p = s.project
+            val n = if (p != null && c != null) Parenting.children(p, c.id).size else 0
+            "Null · ${if (n == 1) "1 clip follows it" else "$n clips follow it"}"
+        }
+        content.addView(
+            MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Rename"
+                setIconResource(UiR.drawable.ic_edit)
+                setOnClickListener { onRenameClip(clip.id) }
+            }.withMargins(top = dp(8)),
+        )
+        content.addView(
+            context.bodyText(
+                "A null is invisible. Select a video or text, set its Parent to this null, then move, scale, rotate or keyframe the null to carry them along.",
+            ).withMargins(top = dp(8)),
+        )
+        transformSection(clip.id, showOpacity = false)
+        parentSection(clip.id)
     }
 
     private fun buildText(clip: TextClip) {
@@ -201,9 +344,10 @@ class PropertiesPanel(
             }
         }
         transformSection(clip.id)
+        parentSection(clip.id)
     }
 
-    private fun transformSection(clipId: String) {
+    private fun transformSection(clipId: String, showOpacity: Boolean = true) {
         val head = context.horizontal()
         head.addView(context.sectionLabel("Transform"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         head.addView(context.iconButton(UiR.drawable.ic_keyframe_prev, "Previous keyframe") { vm.jumpKeyframe(clipId, forward = false) })
@@ -213,7 +357,8 @@ class PropertiesPanel(
         head.addView(context.iconButton(UiR.drawable.ic_reset, "Reset transform") { vm.resetTransform(clipId) })
         content.addView(head)
 
-        val rows = TransformProperty.entries.associateWith { prop ->
+        val props = TransformProperty.entries.filter { showOpacity || it != TransformProperty.OPACITY }
+        val rows = props.associateWith { prop ->
             context.propertyRow(prop.label, prop.min, prop.max, prop.default, format = formatFor(prop)) { v, f ->
                 vm.setTransformProperty(clipId, prop, v, f)
             }.also { row ->
@@ -229,11 +374,7 @@ class PropertiesPanel(
         content.addView(easingRow)
 
         updaters += { _, c, pos ->
-            val t: Transform? = when (c) {
-                is MediaClip -> c.transform
-                is TextClip -> c.transform
-                else -> null
-            }
+            val t: Transform? = c?.transformOrNull
             if (c != null && t != null) {
                 val local = (pos - c.startUs).coerceIn(0, c.durationUs)
                 var onAny = false

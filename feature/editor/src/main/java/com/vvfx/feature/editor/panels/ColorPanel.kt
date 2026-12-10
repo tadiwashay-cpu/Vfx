@@ -24,7 +24,7 @@ import com.vvfx.feature.effects.lut.LutStore
 import com.vvfx.feature.effects.ui.ColorWheelView
 
 /**
- * Color mode: lift/gamma/gain wheels with master rings, primary sliders and LUTs for the selected
+ * Color panel: lift/gamma/gain wheels with master rings, primary sliders and LUTs for the selected
  * video or adjustment clip (or the clip under the playhead).
  */
 class ColorPanel(

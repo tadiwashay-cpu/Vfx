@@ -42,7 +42,9 @@ data class MediaClip(
     val fadeOutUs: Long = 0,
     val transform: Transform = Transform(),
     val grade: ColorGrade = ColorGrade(),
-    val graph: NodeGraph = NodeGraph(),
+    val effects: List<Effect> = emptyList(),
+    /** Null clip whose transform this clip inherits, like layer parenting in a compositor. */
+    val parentId: String? = null,
 ) : Clip {
     override val durationUs: Long get() = trimOutUs - trimInUs
     override val displayName: String get() = name
@@ -83,13 +85,14 @@ data class TextClip(
     val transform: Transform = Transform(),
     val animationIn: TextAnimation = TextAnimation.FADE,
     val animationOut: TextAnimation = TextAnimation.FADE,
+    val parentId: String? = null,
 ) : Clip {
     override val displayName: String get() = text.lineSequence().firstOrNull().orEmpty().ifBlank { "Text" }
     override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
 }
 
 /**
- * Adjustment clip: its grade and node graph are applied to everything on the main layer while the
+ * Adjustment clip: its grade and effect stack are applied to everything on the main layer while the
  * clip is active, like an adjustment layer in a compositor.
  */
 @Serializable
@@ -100,11 +103,77 @@ data class EffectClip(
     override val durationUs: Long,
     val name: String = "Adjustment",
     val grade: ColorGrade = ColorGrade(),
-    val graph: NodeGraph = NodeGraph(),
+    val effects: List<Effect> = emptyList(),
 ) : Clip {
     override val displayName: String get() = name
     override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
 }
+
+/**
+ * Null object: an invisible transform that other clips can be parented to. Moving, scaling or
+ * rotating the null carries its children with it. It is never drawn in the output.
+ */
+@Serializable
+@SerialName("null")
+data class NullClip(
+    override val id: String,
+    override val startUs: Long,
+    override val durationUs: Long,
+    val name: String = "Null",
+    val transform: Transform = Transform(),
+    val parentId: String? = null,
+) : Clip {
+    override val displayName: String get() = name
+    override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
+}
+
+/** Transform of clips that have one (media, text, null). */
+val Clip.transformOrNull: Transform?
+    get() = when (this) {
+        is MediaClip -> transform
+        is TextClip -> transform
+        is NullClip -> transform
+        else -> null
+    }
+
+/** Returns the clip with [transform] replaced; clips without a transform are returned unchanged. */
+fun Clip.withTransform(transform: Transform): Clip = when (this) {
+    is MediaClip -> copy(transform = transform)
+    is TextClip -> copy(transform = transform)
+    is NullClip -> copy(transform = transform)
+    else -> this
+}
+
+val Clip.parentIdOrNull: String?
+    get() = when (this) {
+        is MediaClip -> parentId
+        is TextClip -> parentId
+        is NullClip -> parentId
+        else -> null
+    }
+
+fun Clip.withParentId(parentId: String?): Clip = when (this) {
+    is MediaClip -> copy(parentId = parentId)
+    is TextClip -> copy(parentId = parentId)
+    is NullClip -> copy(parentId = parentId)
+    else -> this
+}
+
+/** Grade of clips that carry one (media and adjustment clips). */
+val Clip.gradeOrNull: ColorGrade?
+    get() = when (this) {
+        is MediaClip -> grade
+        is EffectClip -> grade
+        else -> null
+    }
+
+/** Effect stack of clips that carry one (media and adjustment clips). */
+val Clip.effectsOrNull: List<Effect>?
+    get() = when (this) {
+        is MediaClip -> effects
+        is EffectClip -> effects
+        else -> null
+    }
 
 /** Fade envelope for clips with fade in/out, evaluated at clip-local time. */
 fun fadeGain(localUs: Long, durationUs: Long, fadeInUs: Long, fadeOutUs: Long): Float {

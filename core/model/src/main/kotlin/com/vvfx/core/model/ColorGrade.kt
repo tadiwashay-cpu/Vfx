@@ -28,7 +28,7 @@ data class ColorWheel(
     }
 }
 
-/** Primary color correction for a clip (applied before node graph effects). */
+/** Primary color correction for a clip (applied before the effect stack). */
 @Serializable
 data class ColorGrade(
     /** Exposure in stops, -3..3. */

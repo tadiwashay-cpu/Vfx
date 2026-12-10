@@ -13,9 +13,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import com.vvfx.core.model.ColorGrade
 import com.vvfx.core.model.ColorMath
-import com.vvfx.core.model.EffectNode
+import com.vvfx.core.model.Effect
+import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.FrameRecipe
-import com.vvfx.core.model.NodeType
 import com.vvfx.core.model.TextDraw
 import com.vvfx.feature.effects.FrameRecipeProvider
 import com.vvfx.feature.effects.lut.LutStore
@@ -25,10 +25,10 @@ import kotlin.math.pow
 
 /**
  * Media3 shader program that renders a [FrameRecipe]: clip transform, primary grade + LUT, the
- * clip's node chain, adjustment-layer effects and text overlays, as a sequence of GPU passes.
+ * clip's effect stack, adjustment-layer effects and text overlays, as a sequence of GPU passes.
  *
  * Intermediate results live in a small pool of frame-sized textures that are recycled as soon as
- * no later pass reads them, so a long node chain needs at most three or four extra textures.
+ * no later pass reads them, so a long effect stack needs at most three or four extra textures.
  */
 @UnstableApi
 internal class FxRenderer(
@@ -115,15 +115,15 @@ internal class FxRenderer(
             Mat3.inverseTransform(t.scale, t.rotationDeg, t.x * width, -t.y * height)
         }, recipe.transform.opacity * recipe.fade)
 
-        // 2. Clip node chain, then 3. adjustment layers in stacking order.
-        cur = appendNodes(steps, recipe.nodes, cur, scale, time, ::reg)
+        // 2. Clip effect stack, then 3. adjustment layers in stacking order.
+        cur = appendEffects(steps, recipe.effects, cur, scale, time, ::reg)
         for (adj in recipe.adjustments) {
             if (!adj.grade.isIdentity) {
                 val out = reg()
                 steps += gradeStep(cur, out, adj.grade, Mat3.IDENTITY, 1f)
                 cur = out
             }
-            cur = appendNodes(steps, adj.nodes, cur, scale, time, ::reg)
+            cur = appendEffects(steps, adj.effects, cur, scale, time, ::reg)
         }
 
         // 4. Text overlays.
@@ -155,16 +155,16 @@ internal class FxRenderer(
             p.set1f("uLutMix", if (lut != null) grade.lutIntensity else 0f)
         }
 
-    private fun appendNodes(steps: MutableList<Step>, nodes: List<EffectNode>, start: Int, scale: Float, time: Float, reg: () -> Int): Int {
+    private fun appendEffects(steps: MutableList<Step>, effects: List<Effect>, start: Int, scale: Float, time: Float, reg: () -> Int): Int {
         var cur = start
-        for (node in nodes) {
+        for (node in effects) {
             when (node.type) {
-                NodeType.BLUR -> {
+                EffectType.BLUR -> {
                     val radius = node.param("radius") * scale
                     if (radius < 0.5f) continue
                     cur = blur(steps, cur, radius, reg)
                 }
-                NodeType.GLOW -> {
+                EffectType.GLOW -> {
                     val bright = reg()
                     steps += Step(Kind.BRIGHT, intArrayOf(cur), bright) { p, _ -> p.set1f("uThreshold", node.param("threshold")) }
                     val blurred = blur(steps, bright, node.param("radius") * scale, reg)
@@ -178,16 +178,16 @@ internal class FxRenderer(
                 }
                 else -> {
                     val kind = when (node.type) {
-                        NodeType.SHARPEN -> Kind.SHARPEN
-                        NodeType.VIGNETTE -> Kind.VIGNETTE
-                        NodeType.FILM_GRAIN -> Kind.GRAIN
-                        NodeType.CHROMATIC -> Kind.CHROMATIC
-                        NodeType.PIXELATE -> Kind.PIXELATE
-                        NodeType.GLITCH -> Kind.GLITCH
-                        NodeType.MIRROR -> Kind.MIRROR
-                        NodeType.INVERT -> Kind.INVERT
-                        NodeType.MONO -> Kind.MONO
-                        else -> null
+                        EffectType.SHARPEN -> Kind.SHARPEN
+                        EffectType.VIGNETTE -> Kind.VIGNETTE
+                        EffectType.FILM_GRAIN -> Kind.GRAIN
+                        EffectType.CHROMATIC -> Kind.CHROMATIC
+                        EffectType.PIXELATE -> Kind.PIXELATE
+                        EffectType.GLITCH -> Kind.GLITCH
+                        EffectType.MIRROR -> Kind.MIRROR
+                        EffectType.INVERT -> Kind.INVERT
+                        EffectType.MONO -> Kind.MONO
+                        EffectType.BLUR, EffectType.GLOW -> null
                     } ?: continue
                     val out = reg()
                     steps += Step(kind, intArrayOf(cur), out) { p, _ -> setNodeUniforms(p, node, scale, time) }
@@ -208,30 +208,30 @@ internal class FxRenderer(
         return v
     }
 
-    private fun setNodeUniforms(p: FxProgram, node: EffectNode, scale: Float, time: Float) {
+    private fun setNodeUniforms(p: FxProgram, node: Effect, scale: Float, time: Float) {
         p.set2f("uSize", width.toFloat(), height.toFloat())
         p.set2f("uTexel", 1f / width, 1f / height)
         p.set1f("uTime", time)
         when (node.type) {
-            NodeType.SHARPEN -> p.set1f("uAmount", node.param("amount"))
-            NodeType.VIGNETTE -> {
+            EffectType.SHARPEN -> p.set1f("uAmount", node.param("amount"))
+            EffectType.VIGNETTE -> {
                 p.set1f("uAmount", node.param("amount"))
                 p.set1f("uRadius", node.param("radius"))
                 p.set1f("uSoftness", node.param("softness"))
             }
-            NodeType.FILM_GRAIN -> {
+            EffectType.FILM_GRAIN -> {
                 p.set1f("uAmount", node.param("amount"))
                 p.set1f("uGrainSize", (node.param("size") * scale).coerceAtLeast(1f))
             }
-            NodeType.CHROMATIC -> p.set1f("uAmount", node.param("amount"))
-            NodeType.PIXELATE -> p.set1f("uCell", (node.param("size") * scale).coerceAtLeast(1f))
-            NodeType.GLITCH -> {
+            EffectType.CHROMATIC -> p.set1f("uAmount", node.param("amount"))
+            EffectType.PIXELATE -> p.set1f("uCell", (node.param("size") * scale).coerceAtLeast(1f))
+            EffectType.GLITCH -> {
                 p.set1f("uAmount", node.param("amount"))
                 p.set1f("uSpeed", node.param("speed"))
             }
-            NodeType.MIRROR -> p.set1f("uMode", node.param("mode"))
-            NodeType.INVERT -> p.set1f("uMix", node.param("mix"))
-            NodeType.MONO -> {
+            EffectType.MIRROR -> p.set1f("uMode", node.param("mode"))
+            EffectType.INVERT -> p.set1f("uMix", node.param("mix"))
+            EffectType.MONO -> {
                 p.set1f("uAmount", node.param("amount"))
                 p.set1f("uTint", node.param("tint"))
                 p.set3f("uTintColor", ColorMath.hsvToRgb(node.param("hue") / 360f, 0.6f, 1f))

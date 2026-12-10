@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.SurfaceView
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -434,6 +435,10 @@ class VvfxPlayer(context: Context) {
             .setSeekParameters(SeekParameters.EXACT)
             .build()
         player.playWhenReady = false
+        // Audio clips extracted from videos point at the video file: never decode its picture here.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "Audio layer playback failed", error)

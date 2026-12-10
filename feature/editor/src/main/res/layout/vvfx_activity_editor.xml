@@ -69,7 +69,7 @@
             app:iconSize="18dp" />
     </LinearLayout>
 
-    <!-- Zone 2: preview (height set in code, ~35%) -->
+    <!-- Zone 2: preview and transport (height set in code) -->
     <LinearLayout
         android:id="@+id/previewZone"
         android:layout_width="match_parent"
@@ -134,47 +134,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Zone 3: mode switcher -->
-    <com.vvfx.core.ui.ModeSwitcherView
-        android:id="@+id/modeSwitcher"
-        android:layout_width="match_parent"
-        android:layout_height="@dimen/vvfx_mode_switcher_height"
-        android:layout_marginStart="@dimen/vvfx_space_m"
-        android:layout_marginEnd="@dimen/vvfx_space_m" />
-
-    <!-- Zone 4: smart panel (height set in code, ~22%, collapsible) -->
-    <com.vvfx.core.ui.DragHandleView
-        android:id="@+id/panelHandle"
-        android:layout_width="match_parent"
-        android:layout_height="18dp"
-        android:contentDescription="Resize panel" />
-
-    <FrameLayout
-        android:id="@+id/panelContainer"
-        android:layout_width="match_parent"
-        android:layout_height="180dp"
-        android:layout_marginStart="@dimen/vvfx_space_m"
-        android:layout_marginEnd="@dimen/vvfx_space_m"
-        android:background="@drawable/vvfx_panel_bg" />
-
-    <!-- Zone 5: tools + timeline (fills the rest, ~35%) -->
-    <HorizontalScrollView
-        android:id="@+id/toolsScroll"
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:layout_marginTop="@dimen/vvfx_space_xs"
-        android:overScrollMode="never"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:id="@+id/toolsRow"
-            android:layout_width="wrap_content"
-            android:layout_height="match_parent"
-            android:orientation="horizontal"
-            android:paddingStart="@dimen/vvfx_space_s"
-            android:paddingEnd="@dimen/vvfx_space_s" />
-    </HorizontalScrollView>
-
+    <!-- Zone 3: timeline. Fills what the preview and the bottom zone leave. -->
     <FrameLayout
         android:id="@+id/timelineFrame"
         android:layout_width="match_parent"
@@ -191,4 +151,95 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
     </FrameLayout>
+
+    <!-- Zone 4: editor panel. Opens over the bottom half; height animated in code. -->
+    <LinearLayout
+        android:id="@+id/panelSheet"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:background="@drawable/vvfx_sheet_bg"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <com.vvfx.core.ui.DragHandleView
+            android:id="@+id/panelHandle"
+            android:layout_width="match_parent"
+            android:layout_height="16dp"
+            android:contentDescription="Drag down to close" />
+
+        <LinearLayout
+            android:id="@+id/panelHeader"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/vvfx_space_l"
+            android:paddingEnd="@dimen/vvfx_space_xs">
+
+            <TextView
+                android:id="@+id/panelTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textAppearance="@style/TextAppearance.Vvfx.Title" />
+
+            <ImageButton
+                android:id="@+id/panelSplit"
+                style="@style/Widget.Vvfx.IconButton"
+                android:contentDescription="Split at playhead"
+                android:src="@drawable/ic_split" />
+
+            <ImageButton
+                android:id="@+id/panelDuplicate"
+                style="@style/Widget.Vvfx.IconButton"
+                android:contentDescription="Duplicate"
+                android:src="@drawable/ic_duplicate" />
+
+            <ImageButton
+                android:id="@+id/panelDelete"
+                style="@style/Widget.Vvfx.IconButton"
+                android:contentDescription="Delete"
+                android:src="@drawable/ic_delete" />
+
+            <ImageButton
+                android:id="@+id/panelClose"
+                style="@style/Widget.Vvfx.IconButton"
+                android:layout_marginStart="@dimen/vvfx_space_xs"
+                android:contentDescription="Done"
+                android:src="@drawable/ic_check"
+                app:tint="@color/vvfx_accent_cyan" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/vvfx_border" />
+
+        <FrameLayout
+            android:id="@+id/panelContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+    </LinearLayout>
+
+    <!-- Zone 5: tool bar of squircle buttons. Hidden while a panel is open. -->
+    <HorizontalScrollView
+        android:id="@+id/toolBar"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/vvfx_tool_bar_height"
+        android:background="@color/vvfx_bg_surface"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/toolsRow"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/vvfx_space_s"
+            android:paddingEnd="@dimen/vvfx_space_s" />
+    </HorizontalScrollView>
 </LinearLayout>

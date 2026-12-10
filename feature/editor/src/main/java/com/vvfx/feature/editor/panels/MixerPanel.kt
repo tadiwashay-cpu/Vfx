@@ -14,7 +14,7 @@ import com.vvfx.feature.audio.MixerStripView
 import com.vvfx.feature.editor.EditorState
 import com.vvfx.feature.editor.EditorViewModel
 
-/** Audio mode: one channel strip per layer that carries sound, plus the master bus. */
+/** Mixer: one channel strip per layer that carries sound, plus the master bus. */
 class MixerPanel(context: Context, private val vm: EditorViewModel) : EditorPanel(context) {
 
     private val strips = context.horizontal().apply {

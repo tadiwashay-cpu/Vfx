@@ -19,19 +19,23 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.OverScroller
 import androidx.core.content.ContextCompat
 import com.vvfx.core.model.AudioClip
+import com.vvfx.core.model.Bookmark
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.Layer
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TimelineEditor
 import com.vvfx.core.model.TrimEdge
+import com.vvfx.core.model.transformOrNull
 import com.vvfx.core.ui.VvfxColors
 import com.vvfx.core.ui.VvfxEase
 import com.vvfx.core.ui.dp
@@ -78,6 +82,10 @@ class TimelineView @JvmOverloads constructor(
         fun onLayerToggle(layerId: String)
         fun onKeyframeTap(clipId: String, timelineUs: Long)
         fun onAddMedia()
+        /** A bookmark flag on the ruler was tapped. */
+        fun onBookmarkTap(bookmarkId: String) {}
+        /** A bookmark flag is being dragged along the ruler; [final] on release. */
+        fun onBookmarkMoved(bookmarkId: String, timeUs: Long, final: Boolean) {}
         fun onZoomChanged(pixelsPerSecond: Float) {}
     }
 
@@ -195,7 +203,7 @@ class TimelineView @JvmOverloads constructor(
 
     // region Gesture state ----------------------------------------------------------------------------
 
-    private enum class Mode { NONE, TRIM, MOVE }
+    private enum class Mode { NONE, TRIM, MOVE, BOOKMARK }
 
     private var mode = Mode.NONE
     private var scrollAxis = 0
@@ -217,6 +225,10 @@ class TimelineView @JvmOverloads constructor(
     private var snapLineUs: Long? = null
     private var lastTouchX = 0f
     private var lastTouchY = 0f
+    private var dragBookmarkId: String? = null
+    private var bookmarkDownX = 0f
+    private var bookmarkMoved = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private val scroller = OverScroller(context)
     private val vScroller = OverScroller(context)
@@ -336,6 +348,7 @@ class TimelineView @JvmOverloads constructor(
         drawRowBackgrounds(canvas)
         drawOutOfRange(canvas)
         for (i in layers.indices) drawLayerClips(canvas, i)
+        drawBookmarkLines(canvas)
         drawAddButton(canvas)
         drawDragOverlay(canvas)
         canvas.restore()
@@ -394,6 +407,7 @@ class TimelineView @JvmOverloads constructor(
         is AudioClip -> VvfxColors.CLIP_AUDIO to VvfxColors.CLIP_AUDIO_EDGE
         is TextClip -> VvfxColors.CLIP_TEXT to VvfxColors.CLIP_TEXT_EDGE
         is EffectClip -> VvfxColors.CLIP_EFFECT to VvfxColors.CLIP_EFFECT_EDGE
+        is NullClip -> VvfxColors.CLIP_NULL to VvfxColors.CLIP_NULL_EDGE
     }
 
     private fun drawClip(c: Canvas, layer: Layer, clip: Clip, r: RectF, alpha: Float, selected: Boolean) {
@@ -418,13 +432,14 @@ class TimelineView @JvmOverloads constructor(
                 }
             }
             is AudioClip -> drawWaveform(c, clip.uri, clip.trimInUs, r, r.top + dp(14f), r.bottom, edge, a)
-            is TextClip, is EffectClip -> Unit
+            is TextClip, is EffectClip, is NullClip -> Unit
         }
         drawFades(c, clip, r)
         c.restore()
 
         drawLabel(c, clip, r, selected)
-        if (selected || layer.expanded) drawKeyframes(c, clip, r)
+        // Keyframes are always shown, so a diamond appears as soon as one is set.
+        drawKeyframes(c, clip, r, selected)
 
         strokePaint.strokeWidth = if (selected) dp(2f) else dp(1f)
         strokePaint.color = if (selected) VvfxColors.CYAN else VvfxColors.withAlpha(edge, 0.55f * alpha)
@@ -573,33 +588,121 @@ class TimelineView @JvmOverloads constructor(
         }
     }
 
-    private fun keyframeTimes(clip: Clip): List<Long> = when (clip) {
-        is MediaClip -> clip.transform.keyframeTimes()
-        is TextClip -> clip.transform.keyframeTimes()
-        else -> emptyList()
+    private fun keyframeTimes(clip: Clip): List<Long> = clip.transformOrNull?.keyframeTimes() ?: emptyList()
+
+    private fun diamond(cx: Float, cy: Float, s: Float) {
+        path.reset()
+        path.moveTo(cx, cy - s)
+        path.lineTo(cx + s, cy)
+        path.lineTo(cx, cy + s)
+        path.lineTo(cx - s, cy)
+        path.close()
     }
 
-    private fun drawKeyframes(c: Canvas, clip: Clip, r: RectF) {
+    private fun drawKeyframes(c: Canvas, clip: Clip, r: RectF, selected: Boolean) {
         val times = keyframeTimes(clip)
         if (times.isEmpty()) return
         val cy = r.bottom - dp(8f)
-        val s = dp(4.5f)
-        fillPaint.color = VvfxColors.KEYFRAME
-        strokePaint.strokeWidth = dp(1f)
-        strokePaint.color = VvfxColors.BG_PRIMARY
+        val s = if (selected) dp(5f) else dp(4f)
+        val tol = usForPx(dp(3f)).coerceAtLeast(KEYFRAME_TOLERANCE_US)
         for (t in times) {
             val x = xOf(clip.startUs + t)
             if (x < r.left - s || x > r.right + s) continue
-            path.reset()
-            path.moveTo(x, cy - s)
-            path.lineTo(x + s, cy)
-            path.lineTo(x, cy + s)
-            path.lineTo(x - s, cy)
-            path.close()
+            val atPlayhead = abs(clip.startUs + t - positionUs) <= tol
+            diamond(x, cy, s)
+            fillPaint.color = VvfxColors.KEYFRAME
             c.drawPath(path, fillPaint)
+            strokePaint.strokeWidth = if (atPlayhead) dp(1.5f) else dp(1f)
+            strokePaint.color = if (atPlayhead) VvfxColors.TEXT_PRIMARY else VvfxColors.BG_PRIMARY
             c.drawPath(path, strokePaint)
         }
     }
+
+    // region Bookmarks ----------------------------------------------------------------------------
+
+    private val bookmarkTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = context.sp(10f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    /** Tag drawn at the top of the ruler for [b]: its left edge sits on the bookmark time. */
+    private fun bookmarkTag(b: Bookmark, out: RectF) {
+        val x = xOf(b.timeUs)
+        val w = if (b.name.isBlank()) dp(9f) else min(bookmarkTextPaint.measureText(b.name), dp(110f)) + dp(10f)
+        if (b.name.isBlank()) out.set(x - w / 2, dp(1f), x + w / 2, dp(14f)) else out.set(x - dp(1f), dp(1f), x - dp(1f) + w, dp(15f))
+    }
+
+    private fun readableOn(color: Int): Int {
+        val r = (color shr 16) and 0xFF
+        val g = (color shr 8) and 0xFF
+        val b = color and 0xFF
+        return if (0.299 * r + 0.587 * g + 0.114 * b > 140) VvfxColors.BG_PRIMARY else VvfxColors.TEXT_PRIMARY
+    }
+
+    private fun drawBookmarkLines(c: Canvas) {
+        val p = project ?: return
+        linePaint.strokeWidth = dp(1f)
+        for (b in p.bookmarks) {
+            val x = xOf(b.timeUs)
+            if (x < headerWidth || x > width) continue
+            linePaint.color = VvfxColors.withAlpha(b.color, 0.5f)
+            c.drawLine(x, rulerH, x, height.toFloat(), linePaint)
+        }
+    }
+
+    private fun drawBookmarkFlags(c: Canvas) {
+        val p = project ?: return
+        for (b in p.bookmarks) {
+            val x = xOf(b.timeUs)
+            bookmarkTag(b, rect)
+            if (rect.right < headerWidth || rect.left > width) continue
+            fillPaint.color = b.color
+            if (b.name.isBlank()) {
+                // Ribbon shape pointing down at the time.
+                path.reset()
+                path.moveTo(rect.left, rect.top)
+                path.lineTo(rect.right, rect.top)
+                path.lineTo(rect.right, rect.bottom)
+                path.lineTo(x, rect.bottom - dp(4f))
+                path.lineTo(rect.left, rect.bottom)
+                path.close()
+                c.drawPath(path, fillPaint)
+            } else {
+                c.drawRoundRect(rect, dp(3f), dp(3f), fillPaint)
+                bookmarkTextPaint.color = readableOn(b.color)
+                val avail = rect.width() - dp(10f)
+                val n = bookmarkTextPaint.breakText(b.name, true, avail, null)
+                val shown = if (n < b.name.length) b.name.substring(0, max(1, n - 1)) + "…" else b.name
+                c.drawText(shown, rect.left + dp(5f), rect.bottom - dp(4f), bookmarkTextPaint)
+            }
+            c.drawRect(x - dp(1f), rect.bottom - dp(2f), x + dp(1f), rulerH, fillPaint)
+        }
+    }
+
+    private fun bookmarkAt(x: Float, y: Float): Bookmark? {
+        val p = project ?: return null
+        if (y > rulerH || x < headerWidth) return null
+        // Topmost (last drawn) first.
+        for (b in p.bookmarks.asReversed()) {
+            bookmarkTag(b, rect)
+            rect.inset(-dp(6f), -dp(4f))
+            if (rect.contains(x, y)) return b
+        }
+        return null
+    }
+
+    private fun tryStartBookmark(x: Float, y: Float): Boolean {
+        val b = bookmarkAt(x, y) ?: return false
+        mode = Mode.BOOKMARK
+        dragBookmarkId = b.id
+        bookmarkDownX = x
+        bookmarkMoved = false
+        dragGrabOffsetUs = timeAt(x) - b.timeUs
+        snapPoints = TimelineEditor.snapPoints(project!!, null, positionUs).filter { it != b.timeUs }
+        return true
+    }
+
+    // endregion
 
     private fun drawHandles(c: Canvas, r: RectF) {
         fillPaint.color = VvfxColors.CYAN
@@ -734,6 +837,20 @@ class TimelineView @JvmOverloads constructor(
                 c.drawRect(x - dp(1f), rulerH - dp(10f), x + dp(1f), rulerH, fillPaint)
             }
         }
+        // Keyframes of the selected clip, so they stay visible when its row is scrolled away.
+        project?.let { p ->
+            val sel = selectedClipId?.let(p::clip)
+            if (sel != null) {
+                fillPaint.color = VvfxColors.KEYFRAME
+                for (t in keyframeTimes(sel)) {
+                    val x = xOf(sel.startUs + t)
+                    if (x < headerWidth || x > w) continue
+                    diamond(x, rulerH - dp(4f), dp(3.5f))
+                    c.drawPath(path, fillPaint)
+                }
+            }
+        }
+        drawBookmarkFlags(c)
         linePaint.color = VvfxColors.BORDER
         c.drawLine(headerWidth, rulerH - 0.5f, w, rulerH - 0.5f, linePaint)
         c.restore()
@@ -766,25 +883,21 @@ class TimelineView @JvmOverloads constructor(
                 LayerType.AUDIO -> VvfxColors.CLIP_AUDIO_EDGE
                 LayerType.TEXT -> VvfxColors.CLIP_TEXT_EDGE
                 LayerType.EFFECT -> VvfxColors.CLIP_EFFECT_EDGE
+                LayerType.NULL -> VvfxColors.CLIP_NULL_EDGE
             }
             val typeIcon = when {
                 layer.locked -> UiR.drawable.ic_lock
                 layer.type == LayerType.VIDEO -> UiR.drawable.ic_video
                 layer.type == LayerType.AUDIO -> UiR.drawable.ic_audio
                 layer.type == LayerType.TEXT -> UiR.drawable.ic_text
+                layer.type == LayerType.NULL -> UiR.drawable.ic_null
                 else -> UiR.drawable.ic_effect
             }
             if (collapsed) {
                 drawIcon(c, typeIcon, headerWidth / 2f, cy, dp(16f), edge)
             } else {
                 drawIcon(c, typeIcon, dp(18f), cy, dp(16f), edge)
-                val toggleIcon = if (layer.type == LayerType.AUDIO) {
-                    if (layer.muted) UiR.drawable.ic_mute else UiR.drawable.ic_volume
-                } else {
-                    if (layer.hidden) UiR.drawable.ic_eye_off else UiR.drawable.ic_eye
-                }
-                val toggleOff = if (layer.type == LayerType.AUDIO) layer.muted else layer.hidden
-                drawIcon(c, toggleIcon, headerWidth - dp(20f), cy, dp(16f), if (toggleOff) VvfxColors.RED else VvfxColors.TEXT_SECONDARY)
+                if (layer.type != LayerType.NULL) drawLayerToggle(c, layer, cy)
                 val nameLeft = dp(30f)
                 val avail = headerWidth - dp(32f) - nameLeft
                 val name = layer.name
@@ -802,6 +915,16 @@ class TimelineView @JvmOverloads constructor(
         linePaint.color = VvfxColors.BORDER
         c.drawLine(headerWidth - 0.5f, rulerH, headerWidth - 0.5f, h, linePaint)
         c.restore()
+    }
+
+    private fun drawLayerToggle(c: Canvas, layer: Layer, cy: Float) {
+                val toggleIcon = if (layer.type == LayerType.AUDIO) {
+                    if (layer.muted) UiR.drawable.ic_mute else UiR.drawable.ic_volume
+                } else {
+                    if (layer.hidden) UiR.drawable.ic_eye_off else UiR.drawable.ic_eye
+                }
+                val toggleOff = if (layer.type == LayerType.AUDIO) layer.muted else layer.hidden
+                drawIcon(c, toggleIcon, headerWidth - dp(20f), cy, dp(16f), if (toggleOff) VvfxColors.RED else VvfxColors.TEXT_SECONDARY)
     }
 
     private fun drawCorner(c: Canvas) {
@@ -897,11 +1020,12 @@ class TimelineView @JvmOverloads constructor(
                 parent?.requestDisallowInterceptTouchEvent(true)
                 lastTouchX = e.x
                 lastTouchY = e.y
+                if (tryStartBookmark(e.x, e.y)) return true
                 if (tryStartTrim(e.x, e.y)) return true
             }
         }
 
-        if (mode == Mode.TRIM || mode == Mode.MOVE) {
+        if (mode != Mode.NONE) {
             handleDrag(e)
             return true
         }
@@ -964,7 +1088,7 @@ class TimelineView @JvmOverloads constructor(
             val row = rowIndexAt(y) ?: return
             val layer = layers[row]
             val collapsed = headerWidth < headerExpandedW * 0.6f
-            if (!collapsed && x > headerWidth - dp(36f)) listener?.onLayerToggle(layer.id) else listener?.onLayerHeaderTap(layer.id)
+            if (!collapsed && layer.type != LayerType.NULL && x > headerWidth - dp(36f)) listener?.onLayerToggle(layer.id) else listener?.onLayerHeaderTap(layer.id)
             return
         }
         if (addButtonRect(dst)) {
@@ -979,7 +1103,6 @@ class TimelineView @JvmOverloads constructor(
             val layer = layers[row]
             // Keyframe diamonds first: they sit on top of clips.
             for (clip in layer.clips) {
-                if (clip.id != selectedClipId && !layer.expanded) continue
                 clipRect(row, clip, rect)
                 val cy = rect.bottom - dp(8f)
                 if (abs(y - cy) > dp(14f)) continue
@@ -1068,6 +1191,12 @@ class TimelineView @JvmOverloads constructor(
     private fun handleDrag(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
+                if (mode == Mode.BOOKMARK && !bookmarkMoved) {
+                    if (abs(e.x - bookmarkDownX) < touchSlop) return
+                    bookmarkMoved = true
+                    setInteraction(true)
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                }
                 lastTouchX = e.x
                 lastTouchY = e.y
                 updateDrag()
@@ -1081,7 +1210,7 @@ class TimelineView @JvmOverloads constructor(
     private fun snapTolerance(): Long = usForPx(dp(8f))
 
     private fun updateDrag() {
-        val id = dragClipId ?: return
+        val id = dragClipId ?: dragBookmarkId ?: return
         val tol = snapTolerance()
         when (mode) {
             Mode.TRIM -> {
@@ -1122,6 +1251,15 @@ class TimelineView @JvmOverloads constructor(
                 }
                 invalidate()
             }
+            Mode.BOOKMARK -> {
+                val bid = dragBookmarkId ?: return
+                if (!bookmarkMoved) return
+                val raw = (timeAt(lastTouchX) - dragGrabOffsetUs).coerceAtLeast(0)
+                val snapped = TimelineEditor.snap(raw, snapPoints, tol)
+                updateSnapLine(if (snapped != raw) snapped else null)
+                dragEdgeUs = snapped
+                listener?.onBookmarkMoved(bid, snapped, final = false)
+            }
             Mode.NONE -> Unit
         }
     }
@@ -1144,10 +1282,19 @@ class TimelineView @JvmOverloads constructor(
                     listener?.onClipMoved(id, dragNewStartUs, target.id)
                 }
             }
+            Mode.BOOKMARK -> dragBookmarkId?.let { bid ->
+                if (bookmarkMoved) {
+                    if (commit) listener?.onBookmarkMoved(bid, dragEdgeUs, final = true)
+                } else if (commit) {
+                    listener?.onBookmarkTap(bid)
+                }
+            }
             Mode.NONE -> Unit
         }
         mode = Mode.NONE
         dragClipId = null
+        dragBookmarkId = null
+        bookmarkMoved = false
         dragTargetRow = -1
         snapLineUs = null
         autoScrolling = false
@@ -1194,6 +1341,10 @@ class TimelineView @JvmOverloads constructor(
             updateDrag()
             postOnAnimation(this)
         }
+    }
+
+    companion object {
+        private const val KEYFRAME_TOLERANCE_US = 20_000L
     }
 
     override fun onDetachedFromWindow() {

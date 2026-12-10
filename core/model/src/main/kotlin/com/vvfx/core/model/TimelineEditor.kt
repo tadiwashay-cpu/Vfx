@@ -46,7 +46,6 @@ object TimelineEditor {
                 width = m.width,
                 height = m.height,
                 hasAudio = m.hasAudio,
-                graph = NodeGraph.default(newId),
             )
         }
         val combined = sorted.toMutableList().apply { addAll(insertIndex, newClips) }
@@ -88,9 +87,9 @@ object TimelineEditor {
         return project.copy(layers = insertLayerOrdered(project.layers, layer))
     }
 
-    /** Keeps the conventional stacking: text, FX, video, audio (top to bottom). */
+    /** Keeps the conventional stacking: nulls, text, FX, video, audio (top to bottom). */
     private fun insertLayerOrdered(layers: List<Layer>, layer: Layer): List<Layer> {
-        val order = listOf(LayerType.TEXT, LayerType.EFFECT, LayerType.VIDEO, LayerType.AUDIO)
+        val order = listOf(LayerType.NULL, LayerType.TEXT, LayerType.EFFECT, LayerType.VIDEO, LayerType.AUDIO)
         val rank = order.indexOf(layer.type)
         val idx = layers.indexOfLast { order.indexOf(it.type) <= rank }
         return layers.toMutableList().apply { add(idx + 1, layer) }
@@ -153,6 +152,10 @@ object TimelineEditor {
                 clip.copy(startUs = start, durationUs = dur, transform = clip.transform.map { it.shiftedAndClipped(-delta, dur) })
             }
             is EffectClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) -> clip.copy(startUs = start, durationUs = dur) }
+            is NullClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) ->
+                val delta = start - clip.startUs
+                clip.copy(startUs = start, durationUs = dur, transform = clip.transform.map { it.shiftedAndClipped(-delta, dur) })
+            }
         }
         if (!layer.isMain) {
             // Clamp against neighbours instead of overlapping them.
@@ -199,11 +202,15 @@ object TimelineEditor {
 
     // region Split / delete / duplicate -------------------------------------------------------------
 
-    /** Splits the clip under [atUs] into two. Returns the project and the id of the right half. */
+    /**
+     * Splits the clip under [atUs] into two. Returns the project and the id of the right half.
+     * Nulls are not split: their children would lose their parent for the second half.
+     */
     fun splitClip(project: Project, clipId: String, atUs: Long, newId: () -> String = Ids::new): Pair<Project, String?> {
         val layer = project.layerOf(clipId) ?: return project to null
         if (layer.locked) return project to null
         val clip = layer.clips.first { it.id == clipId }
+        if (clip is NullClip) return project to null
         val offset = atUs - clip.startUs
         if (offset < MIN_CLIP_US || clip.durationUs - offset < MIN_CLIP_US) return project to null
         val rightId = newId()
@@ -218,14 +225,15 @@ object TimelineEditor {
                 trimInUs = clip.trimInUs + offset,
                 fadeInUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) },
-                graph = clip.graph.withFreshIds(newId),
+                effects = EffectStack.withFreshIds(clip.effects, newId),
             )
             is AudioClip -> clip.copy(trimOutUs = clip.trimInUs + offset, fadeOutUs = 0) to
                 clip.copy(id = rightId, startUs = atUs, trimInUs = clip.trimInUs + offset, fadeInUs = 0)
             is TextClip -> clip.copy(durationUs = offset, transform = clip.transform.map { it.shiftedAndClipped(0, offset) }) to
                 clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) })
             is EffectClip -> clip.copy(durationUs = offset) to
-                clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, graph = clip.graph.withFreshIds(newId))
+                clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, effects = EffectStack.withFreshIds(clip.effects, newId))
+            is NullClip -> return project to null
         }
         val p = updateLayer(project, layer.id) { l ->
             l.copy(clips = l.clips.flatMap { if (it.id == clipId) listOf(left, right) else listOf(it) }.sortedBy { it.startUs })
@@ -236,8 +244,14 @@ object TimelineEditor {
     fun deleteClip(project: Project, clipId: String): Project {
         val layer = project.layerOf(clipId) ?: return project
         if (layer.locked) return project
-        val p = updateLayer(project, layer.id) { l -> l.copy(clips = l.clips.filter { it.id != clipId }) }
-        return removeEmptyLayers(if (layer.isMain) repackMain(p) else p)
+        var p = updateLayer(project, layer.id) { l -> l.copy(clips = l.clips.filter { it.id != clipId }) }
+        if (layer.isMain) p = repackMain(p)
+        // Children of a deleted null fall back to their own transforms.
+        val orphans = p.allClips.filter { it.parentIdOrNull == clipId }.map { it.id }.toSet()
+        if (orphans.isNotEmpty()) {
+            p = p.copy(layers = p.layers.map { l -> l.copy(clips = l.clips.map { if (it.id in orphans) it.withParentId(null) else it }) })
+        }
+        return removeEmptyLayers(p)
     }
 
     /** Duplicates a clip right after itself (main layer) or on a free layer. Returns the new id. */
@@ -246,10 +260,11 @@ object TimelineEditor {
         val clip = layer.clips.first { it.id == clipId }
         val id = newId()
         val copy: Clip = when (clip) {
-            is MediaClip -> clip.copy(id = id, startUs = clip.endUs, graph = clip.graph.withFreshIds(newId))
+            is MediaClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
             is AudioClip -> clip.copy(id = id, startUs = clip.endUs)
             is TextClip -> clip.copy(id = id, startUs = clip.endUs)
-            is EffectClip -> clip.copy(id = id, startUs = clip.endUs, graph = clip.graph.withFreshIds(newId))
+            is EffectClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
+            is NullClip -> clip.copy(id = id, startUs = clip.endUs, name = "${clip.name} copy")
         }
         if (layer.isMain) {
             val sorted = layer.clips.sortedBy { it.startUs }.toMutableList()
@@ -264,6 +279,74 @@ object TimelineEditor {
         }
         return p to id
     }
+
+    /**
+     * Moves a video clip's sound onto its own audio layer, lined up with the picture, and mutes the
+     * original. Returns the project and the new audio clip's id (null when the clip has no sound).
+     */
+    fun extractAudio(project: Project, clipId: String, newId: () -> String = Ids::new): Pair<Project, String?> {
+        val clip = project.clip(clipId) as? MediaClip ?: return project to null
+        if (!clip.hasAudio) return project to null
+        val audio = AudioClip(
+            id = newId(),
+            uri = clip.uri,
+            name = "${clip.name} audio",
+            startUs = clip.startUs,
+            sourceDurationUs = clip.sourceDurationUs,
+            trimInUs = clip.trimInUs,
+            trimOutUs = clip.trimOutUs,
+            volume = if (clip.muted) 1f else clip.volume,
+            fadeInUs = clip.fadeInUs,
+            fadeOutUs = clip.fadeOutUs,
+        )
+        val muted = updateClip(project, clipId) { (it as MediaClip).copy(muted = true) }
+        return addClip(muted, LayerType.AUDIO, audio, newId) to audio.id
+    }
+
+    // endregion
+
+    // region Parenting ----------------------------------------------------------------------------------
+
+    /**
+     * Sets or clears the parent null of [clipId]. A clip without keyframes keeps its on-screen
+     * placement at [atUs] (its values are converted into or out of the parent's space); an animated
+     * clip keeps its own keyframes and moves with the parent from now on.
+     */
+    fun setParent(project: Project, clipId: String, parentId: String?, atUs: Long): Project {
+        val clip = project.clip(clipId) ?: return project
+        val transform = clip.transformOrNull ?: return project
+        if (parentId != null && !Parenting.canParent(project, clipId, parentId)) return project
+        if (clip.parentIdOrNull == parentId) return project
+        val aspect = project.canvas.aspect
+        val world = Parenting.world(project, clip, atUs)
+        val reparented = updateClip(project, clipId) { it.withParentId(parentId) }
+        if (transform.isAnimated) return reparented
+        val newParent = parentId?.let { reparented.clip(it) }?.let { Parenting.world(reparented, it, atUs) }
+        val local = if (newParent == null) world else Parenting.decompose(newParent, world, aspect)
+        return updateClip(reparented, clipId) { it.withTransform(Transform.static(local)) }
+    }
+
+    // endregion
+
+    // region Bookmarks ----------------------------------------------------------------------------------
+
+    fun addBookmark(project: Project, timeUs: Long, id: String, name: String = "", color: Int = BookmarkColors.palette.first()): Project =
+        project.copy(bookmarks = (project.bookmarks + Bookmark(id, timeUs.coerceAtLeast(0), name, color)).sortedBy { it.timeUs })
+
+    fun updateBookmark(project: Project, id: String, block: (Bookmark) -> Bookmark): Project =
+        project.copy(
+            bookmarks = project.bookmarks
+                .map { if (it.id == id) block(it).let { b -> b.copy(timeUs = b.timeUs.coerceAtLeast(0)) } else it }
+                .sortedBy { it.timeUs },
+        )
+
+    fun moveBookmark(project: Project, id: String, timeUs: Long): Project = updateBookmark(project, id) { it.copy(timeUs = timeUs) }
+
+    fun deleteBookmark(project: Project, id: String): Project = project.copy(bookmarks = project.bookmarks.filterNot { it.id == id })
+
+    /** The bookmark within [toleranceUs] of [timeUs], if any. */
+    fun bookmarkNear(project: Project, timeUs: Long, toleranceUs: Long): Bookmark? =
+        project.bookmarks.filter { abs(it.timeUs - timeUs) <= toleranceUs }.minByOrNull { abs(it.timeUs - timeUs) }
 
     // endregion
 
@@ -291,10 +374,11 @@ object TimelineEditor {
 
     // region Snapping ---------------------------------------------------------------------------------
 
-    /** Clip edges (excluding [excludeClipId]), zero and the playhead are snap targets. */
+    /** Clip edges (excluding [excludeClipId]), bookmarks, zero and the playhead are snap targets. */
     fun snapPoints(project: Project, excludeClipId: String?, playheadUs: Long): List<Long> {
         val points = mutableListOf(0L, playheadUs)
         project.allClips.filter { it.id != excludeClipId }.forEach { points += it.startUs; points += it.endUs }
+        project.bookmarks.forEach { points += it.timeUs }
         return points.distinct()
     }
 

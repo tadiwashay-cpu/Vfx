@@ -19,8 +19,16 @@ import com.vvfx.core.model.Ids
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MIN_CLIP_US
 import com.vvfx.core.model.MediaClip
-import com.vvfx.core.model.NodeGraph
-import com.vvfx.core.model.NodeType
+import com.vvfx.core.model.BookmarkColors
+import com.vvfx.core.model.Effect
+import com.vvfx.core.model.EffectStack
+import com.vvfx.core.model.EffectType
+import com.vvfx.core.model.NullClip
+import com.vvfx.core.model.Parenting
+import com.vvfx.core.model.TimeFormat
+import com.vvfx.core.model.effectsOrNull
+import com.vvfx.core.model.transformOrNull
+import com.vvfx.core.model.withTransform
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.ProjectRepository
 import com.vvfx.core.model.TextAnimation
@@ -53,13 +61,19 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import kotlin.math.abs
 
-enum class EditorMode { TIMELINE, NODES, COLOR, AUDIO }
+/** Editors that open in the bottom half of the screen. */
+enum class PanelKind(val title: String) {
+    PROPERTIES("Properties"),
+    EFFECTS("Effects"),
+    COLOR("Color"),
+    AUDIO("Audio"),
+}
 
 data class EditorState(
     val project: Project? = null,
     val selectedClipId: String? = null,
-    val selectedNodeId: String? = null,
-    val mode: EditorMode = EditorMode.TIMELINE,
+    /** The open bottom-half panel, or null when the tool bar is showing. */
+    val panel: PanelKind? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val notFound: Boolean = false,
@@ -130,7 +144,6 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 project = p,
                 selectedClipId = sel,
-                selectedNodeId = if (sel == it.selectedClipId) it.selectedNodeId else null,
                 canUndo = h?.canUndo == true,
                 canRedo = h?.canRedo == true,
             )
@@ -214,12 +227,12 @@ class EditorViewModel @Inject constructor(
 
     fun select(clipId: String?) {
         if (_state.value.selectedClipId == clipId) return
-        _state.update { it.copy(selectedClipId = clipId, selectedNodeId = null) }
+        _state.update { it.copy(selectedClipId = clipId) }
     }
 
-    fun selectNode(nodeId: String?) = _state.update { it.copy(selectedNodeId = nodeId) }
+    fun openPanel(kind: PanelKind) = _state.update { it.copy(panel = kind) }
 
-    fun setMode(mode: EditorMode) = _state.update { it.copy(mode = mode) }
+    fun closePanel() = _state.update { it.copy(panel = null) }
 
     fun seekTo(us: Long) = player.seekTo(us)
 
@@ -306,8 +319,49 @@ class EditorViewModel @Inject constructor(
     fun addAdjustment() {
         val p = project ?: return
         val (start, dur) = defaultSpan(p)
-        val clip = EffectClip(Ids.new(), start, dur, graph = NodeGraph.default(Ids::new))
+        val clip = EffectClip(Ids.new(), start, dur)
         edit(select = clip.id) { TimelineEditor.addClip(it, LayerType.EFFECT, clip) }
+        openPanel(PanelKind.EFFECTS)
+    }
+
+    /** Adds a null spanning the whole program, so clips parented to it follow it throughout. */
+    fun addNull() {
+        val p = project ?: return
+        val count = p.allClips.count { it is NullClip } + 1
+        val clip = NullClip(Ids.new(), 0, maxOf(p.durationUs, DEFAULT_CLIP_US), name = "Null $count")
+        edit(select = clip.id) { TimelineEditor.addClip(it, LayerType.NULL, clip) }
+        openPanel(PanelKind.PROPERTIES)
+    }
+
+    /** Moves the sound of [clipId] (or the selected video) onto its own audio layer. */
+    fun extractAudio(clipId: String? = audioSourceClip()?.id) {
+        val id = clipId ?: run {
+            _messages.tryEmit("Select a video with sound, or move the playhead over one")
+            return
+        }
+        val clip = project?.clip(id) as? MediaClip
+        if (clip == null || !clip.hasAudio) {
+            _messages.tryEmit("That clip has no sound to extract")
+            return
+        }
+        var audioId: String? = null
+        edit { p ->
+            val (np, aid) = TimelineEditor.extractAudio(p, id)
+            audioId = aid
+            np
+        }
+        audioId?.let { aid ->
+            select(aid)
+            val layer = project?.layerOf(aid)?.name ?: "an audio layer"
+            _messages.tryEmit("Audio moved to $layer. The video's own sound is muted.")
+        }
+    }
+
+    /** The video whose sound "Extract audio" would use: the selection, else the clip at the playhead. */
+    fun audioSourceClip(p: Project? = project): MediaClip? {
+        p ?: return null
+        val sel = _state.value.selectedClipId?.let(p::clip) as? MediaClip
+        return (sel ?: p.mainClipAt(positionUs))?.takeIf { it.hasAudio }
     }
 
     /** Splits the selected clip at the playhead, or the main clip under it. */
@@ -389,11 +443,8 @@ class EditorViewModel @Inject constructor(
 
     // region Clip properties ------------------------------------------------------------------------------
 
-    private fun mapTransform(c: Clip, block: (Transform) -> Transform): Clip = when (c) {
-        is MediaClip -> c.copy(transform = block(c.transform))
-        is TextClip -> c.copy(transform = block(c.transform))
-        else -> c
-    }
+    private fun mapTransform(c: Clip, block: (Transform) -> Transform): Clip =
+        c.transformOrNull?.let { c.withTransform(block(it)) } ?: c
 
     fun setTransformProperty(clipId: String, property: TransformProperty, value: Float, final: Boolean) =
         editClip(clipId, final) { c ->
@@ -401,11 +452,21 @@ class EditorViewModel @Inject constructor(
             mapTransform(c) { t -> t.with(property, t[property].withValueAt(local, value)) }
         }
 
-    /** From the preview overlay: writes only the properties that actually changed. */
-    fun setTransformValues(clipId: String, values: TransformValues, final: Boolean) =
-        editClip(clipId, final) { c ->
+    /**
+     * From the preview overlay, which works in canvas space: the values are converted into the
+     * clip's own space (undoing its parents) and only the properties that changed are written.
+     */
+    fun setTransformValues(clipId: String, worldValues: TransformValues, final: Boolean) =
+        edit(final) { p ->
+            val clip = p.clip(clipId) ?: return@edit p
+            val parent = Parenting.parentWorld(p, clip, positionUs)
+            val values = if (parent == null) worldValues else Parenting.decompose(parent, worldValues, p.canvas.aspect)
+            TimelineEditor.updateClip(p, clipId) { c -> applyTransformValues(c, values) }
+        }
+
+    private fun applyTransformValues(c: Clip, values: TransformValues): Clip {
             val local = localTime(c)
-            mapTransform(c) { t ->
+            return mapTransform(c) { t ->
                 val now = t.evaluate(local)
                 var r = t
                 fun set(prop: TransformProperty, old: Float, new: Float) {
@@ -417,7 +478,7 @@ class EditorViewModel @Inject constructor(
                 set(TransformProperty.ROTATION, now.rotationDeg, values.rotationDeg)
                 r
             }
-        }
+    }
 
     fun toggleKeyframe(clipId: String, property: TransformProperty) = editClip(clipId) { c ->
         val local = localTime(c)
@@ -440,14 +501,31 @@ class EditorViewModel @Inject constructor(
 
     fun resetTransform(clipId: String) = editClip(clipId) { c -> mapTransform(c) { Transform() } }
 
+    /**
+     * The Keyframe tool: adds (or removes) a keyframe on every transform property of the selected
+     * clip at the playhead. With nothing selected it uses the video under the playhead.
+     */
+    fun keyframeAtPlayhead() {
+        val p = project ?: return
+        val pos = positionUs
+        val sel = _state.value.selectedClipId?.let(p::clip)?.takeIf { it.transformOrNull != null }
+        val target = sel ?: p.mainClipAt(pos)
+        if (target == null) {
+            _messages.tryEmit("Select a video, text or null to keyframe it")
+            return
+        }
+        if (pos < target.startUs || pos > target.endUs) {
+            _messages.tryEmit("Move the playhead over ${target.displayName} to keyframe it")
+            return
+        }
+        if (sel == null) select(target.id)
+        toggleAllKeyframes(target.id)
+    }
+
     /** Moves the playhead to the previous/next keyframe of the clip. */
     fun jumpKeyframe(clipId: String, forward: Boolean) {
         val c = project?.clip(clipId) ?: return
-        val times = when (c) {
-            is MediaClip -> c.transform.keyframeTimes()
-            is TextClip -> c.transform.keyframeTimes()
-            else -> emptyList()
-        }
+        val times = c.transformOrNull?.keyframeTimes() ?: emptyList()
         val local = localTime(c)
         val t = if (forward) times.firstOrNull { it > local + 20_000 } else times.lastOrNull { it < local - 20_000 }
         t?.let { seekTo(c.startUs + it) }
@@ -480,13 +558,28 @@ class EditorViewModel @Inject constructor(
     fun setTextAnimation(clipId: String, isIn: Boolean, animation: TextAnimation) =
         updateText(clipId) { if (isIn) it.copy(animationIn = animation) else it.copy(animationOut = animation) }
 
-    fun renameEffect(clipId: String, name: String) = editClip(clipId) { c -> if (c is EffectClip) c.copy(name = name) else c }
+    fun renameClip(clipId: String, name: String) {
+        val n = name.trim().ifBlank { return }
+        editClip(clipId) { c ->
+            when (c) {
+                is EffectClip -> c.copy(name = n)
+                is NullClip -> c.copy(name = n)
+                else -> c
+            }
+        }
+    }
+
+    /** Parents [clipId] to the null [parentId], or unparents it when null. */
+    fun setParent(clipId: String, parentId: String?) {
+        val pos = positionUs
+        edit { p -> TimelineEditor.setParent(p, clipId, parentId, pos) }
+    }
 
     // endregion
 
-    // region Grade and node graph --------------------------------------------------------------------------
+    // region Grade and effects --------------------------------------------------------------------------
 
-    /** The clip the Color and Node panels edit: the selection if it has a grade, else the main clip at the playhead. */
+    /** The clip the Color and Effects panels edit: the selection if it has a grade, else the main clip at the playhead. */
     fun gradeTarget(p: Project? = project): Clip? {
         p ?: return null
         val sel = _state.value.selectedClipId?.let(p::clip)
@@ -502,38 +595,65 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun editGraph(clipId: String, final: Boolean = true, block: (NodeGraph) -> NodeGraph) = editClip(clipId, final) { c ->
+    fun editEffects(clipId: String, final: Boolean = true, block: (List<Effect>) -> List<Effect>) = editClip(clipId, final) { c ->
         when (c) {
-            is MediaClip -> c.copy(graph = block(c.graph.ensureEndpoints()))
-            is EffectClip -> c.copy(graph = block(c.graph.ensureEndpoints()))
+            is MediaClip -> c.copy(effects = block(c.effects))
+            is EffectClip -> c.copy(effects = block(c.effects))
             else -> c
         }
     }
 
-    private fun NodeGraph.ensureEndpoints(): NodeGraph =
-        if (source != null && output != null) this else NodeGraph.default(Ids::new)
+    fun addEffect(clipId: String, type: EffectType) = editEffects(clipId) { EffectStack.add(it, type, Ids.new()) }
 
-    fun addNode(clipId: String, type: NodeType) {
+    fun removeEffect(clipId: String, effectId: String) = editEffects(clipId) { EffectStack.remove(it, effectId) }
+
+    fun toggleEffect(clipId: String, effectId: String) = editEffects(clipId) { s -> EffectStack.update(s, effectId) { it.copy(enabled = !it.enabled) } }
+
+    fun moveEffect(clipId: String, effectId: String, delta: Int) = editEffects(clipId) { EffectStack.move(it, effectId, delta) }
+
+    fun setEffectParam(clipId: String, effectId: String, key: String, value: Float, final: Boolean) =
+        editEffects(clipId, final) { EffectStack.setParam(it, effectId, key, value) }
+
+    fun resetEffect(clipId: String, effectId: String) =
+        editEffects(clipId) { s -> EffectStack.update(s, effectId) { it.copy(params = it.type.defaultParams()) } }
+
+    // endregion
+
+    // region Bookmarks ----------------------------------------------------------------------------------------
+
+    /**
+     * Adds a bookmark at the playhead, cycling through the colour palette, and returns its id.
+     * If one already sits on this frame, returns that one instead so the caller can edit it.
+     */
+    fun addBookmark(): String? {
+        val p = project ?: return null
+        val pos = positionUs
+        TimelineEditor.bookmarkNear(p, pos, TimeFormat.frameUs(p.fps))?.let { return it.id }
         val id = Ids.new()
-        editGraph(clipId) { it.appendEffect(type, id) }
-        selectNode(id)
+        val color = BookmarkColors.palette[p.bookmarks.size % BookmarkColors.palette.size]
+        edit { TimelineEditor.addBookmark(it, pos, id, color = color) }
+        return id
     }
 
-    fun removeNode(clipId: String, nodeId: String) {
-        editGraph(clipId) { g -> if (g.node(nodeId)?.type?.isEffect == true) g.removeNode(nodeId) else g }
-        selectNode(null)
+    fun updateBookmark(id: String, name: String, color: Int) =
+        edit { p -> TimelineEditor.updateBookmark(p, id) { it.copy(name = name.trim(), color = color) } }
+
+    fun moveBookmark(id: String, timeUs: Long, final: Boolean) =
+        edit(final) { p -> TimelineEditor.moveBookmark(p, id, timeUs) }
+
+    fun deleteBookmark(id: String) = edit { p -> TimelineEditor.deleteBookmark(p, id) }
+
+    /** Moves the playhead to the previous/next bookmark. */
+    fun jumpBookmark(forward: Boolean) {
+        val p = project ?: return
+        val pos = positionUs
+        val b = if (forward) p.bookmarks.firstOrNull { it.timeUs > pos + 20_000 } else p.bookmarks.lastOrNull { it.timeUs < pos - 20_000 }
+        if (b == null) {
+            _messages.tryEmit(if (p.bookmarks.isEmpty()) "No bookmarks yet" else "No more bookmarks that way")
+            return
+        }
+        seekTo(b.timeUs)
     }
-
-    fun toggleNode(clipId: String, nodeId: String) = editGraph(clipId) { g -> g.updateNode(nodeId) { it.copy(enabled = !it.enabled) } }
-
-    fun moveNode(clipId: String, nodeId: String, x: Float, y: Float) = editGraph(clipId) { it.moveNode(nodeId, x, y) }
-
-    fun connectNodes(clipId: String, from: String, to: String) = editGraph(clipId) { it.connect(from, to) }
-
-    fun disconnectNodeInput(clipId: String, nodeId: String) = editGraph(clipId) { it.disconnectInput(nodeId) }
-
-    fun setNodeParam(clipId: String, nodeId: String, key: String, value: Float, final: Boolean) =
-        editGraph(clipId, final) { it.setParam(nodeId, key, value) }
 
     // endregion
 

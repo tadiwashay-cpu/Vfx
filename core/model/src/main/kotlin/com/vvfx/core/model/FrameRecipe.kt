@@ -10,7 +10,7 @@ data class TextDraw(
 /** Effects from an adjustment clip active at this frame. */
 data class AdjustmentDraw(
     val grade: ColorGrade,
-    val nodes: List<EffectNode>,
+    val effects: List<Effect>,
 )
 
 /**
@@ -25,7 +25,7 @@ data class FrameRecipe(
     /** Fade-to-black multiplier from the clip's fade in/out. */
     val fade: Float = 1f,
     val grade: ColorGrade = ColorGrade.IDENTITY,
-    val nodes: List<EffectNode> = emptyList(),
+    val effects: List<Effect> = emptyList(),
     val adjustments: List<AdjustmentDraw> = emptyList(),
     val texts: List<TextDraw> = emptyList(),
     val canvas: Canvas = Canvas.PORTRAIT_9_16,
@@ -34,9 +34,9 @@ data class FrameRecipe(
     val structureKey: String
         get() = buildString {
             append(grade.lutId); append('|')
-            nodes.forEach { append(it.type.ordinal).append(',') }
+            effects.forEach { append(it.type.ordinal).append(',') }
             append('|')
-            adjustments.forEach { a -> append(a.grade.lutId).append(':'); a.nodes.forEach { append(it.type.ordinal).append(',') }; append(';') }
+            adjustments.forEach { a -> append(a.grade.lutId).append(':'); a.effects.forEach { append(it.type.ordinal).append(',') }; append(';') }
         }
 
     companion object {
@@ -56,27 +56,27 @@ object FrameRecipes {
         val adjustments = project.layers
             .filter { it.type == LayerType.EFFECT && !it.hidden }
             .mapNotNull { l -> (l.clipAt(timelineUs) as? EffectClip) }
-            .map { AdjustmentDraw(it.grade, it.graph.evaluateChain()) }
-            .filter { !it.grade.isIdentity || it.nodes.isNotEmpty() }
+            .map { AdjustmentDraw(it.grade, EffectStack.active(it.effects)) }
+            .filter { !it.grade.isIdentity || it.effects.isNotEmpty() }
         // Text layers are listed top-first in the project, so draw them bottom-up.
         val texts = project.layers.asReversed()
             .filter { it.type == LayerType.TEXT && !it.hidden }
             .mapNotNull { l -> l.clipAt(timelineUs) as? TextClip }
             .map { t ->
                 val tl = t.localTime(timelineUs)
-                TextDraw(t, t.transform.evaluate(tl), TextAnimator.evaluate(t, tl))
+                TextDraw(t, Parenting.world(project, t, timelineUs), TextAnimator.evaluate(t, tl))
             }
         return FrameRecipe(
             timelineUs = timelineUs,
             clipId = clip?.id,
-            transform = clip?.transform?.evaluate(local) ?: TransformValues.IDENTITY,
+            transform = clip?.let { Parenting.world(project, it, it.startUs + local) } ?: TransformValues.IDENTITY,
             fade = when {
                 hiddenMain -> 0f
                 clip == null -> 1f
                 else -> fadeGain(local, clip.durationUs, clip.fadeInUs, clip.fadeOutUs)
             },
             grade = clip?.grade ?: ColorGrade.IDENTITY,
-            nodes = clip?.graph?.evaluateChain() ?: emptyList(),
+            effects = clip?.effects?.let(EffectStack::active) ?: emptyList(),
             adjustments = adjustments,
             texts = texts,
             canvas = project.canvas,

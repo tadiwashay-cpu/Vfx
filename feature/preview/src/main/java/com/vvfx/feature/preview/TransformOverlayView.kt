@@ -14,6 +14,8 @@ import android.view.ViewConfiguration
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.FrameRecipes
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.NullClip
+import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TransformProperty
@@ -31,6 +33,10 @@ import kotlin.math.roundToInt
  * Draws the selection box of the selected visual clip over the preview and turns gestures into
  * transform edits: one finger moves, two fingers scale and rotate. Position snaps to the canvas
  * centre lines and rotation to right angles, with haptic ticks.
+ *
+ * Values are in canvas (world) space, so a clip parented to a null is shown and dragged where it
+ * actually appears; the editor converts them back into the clip's own space. Nulls draw as a
+ * crosshair, and a selected child shows a dashed link to its parent.
  *
  * The view's bounds must be the displayed canvas (the preview surface).
  */
@@ -70,6 +76,12 @@ class TransformOverlayView @JvmOverloads constructor(
         pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
     }
     private val rect = RectF()
+    private val linkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+        color = VvfxColors.withAlpha(VvfxColors.TEXT_PRIMARY, 0.6f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
+    }
 
     fun bind(project: Project?, positionUs: Long, selectedClipId: String?) {
         if (gestureActive) {
@@ -91,8 +103,7 @@ class TransformOverlayView @JvmOverloads constructor(
         val clip = selectedClipId?.let(p::clip) ?: return null
         if (!clip.contains(positionUs)) return null
         return when (clip) {
-            is MediaClip -> if (p.layerOf(clip.id)?.isMain == true) Target(clip, clip.transform.evaluate(clip.localTime(positionUs))) else null
-            is TextClip -> Target(clip, clip.transform.evaluate(clip.localTime(positionUs)))
+            is MediaClip, is TextClip, is NullClip -> Target(clip, Parenting.world(p, clip, positionUs))
             else -> null
         }
     }
@@ -115,6 +126,10 @@ class TransformOverlayView @JvmOverloads constructor(
                 val pl = textEngine.placement(draw, width, height)
                 floatArrayOf(pl.centerX, pl.centerY, pl.width * pl.scale, pl.height * pl.scale, pl.rotationDeg)
             }
+            is NullClip -> {
+                val size = minOf(w, h) * NULL_BOX_FRACTION * values.scale
+                floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, size, size, values.rotationDeg)
+            }
             else -> null
         }
     }
@@ -130,17 +145,34 @@ class TransformOverlayView @JvmOverloads constructor(
         canvas.rotate(box[4])
         rect.set(-box[2] / 2, -box[3] / 2, box[2] / 2, box[3] / 2)
         canvas.drawRect(rect, boxPaint)
+        if (t.clip is NullClip) {
+            val arm = rect.width() / 2 + dp(8f)
+            canvas.drawLine(-arm, 0f, arm, 0f, boxPaint)
+            canvas.drawLine(0f, -arm, 0f, arm, boxPaint)
+        }
         val r = dp(4.5f)
         for ((x, y) in listOf(rect.left to rect.top, rect.right to rect.top, rect.left to rect.bottom, rect.right to rect.bottom)) {
             canvas.drawCircle(x, y, r, handlePaint)
             canvas.drawCircle(x, y, r, handleStroke)
         }
         canvas.restore()
+        drawParentLink(canvas, t.clip, box)
         if (gestureActive && rotating) {
             val label = "${values.rotationDeg.roundToInt()}°  ×${"%.2f".format(values.scale)}"
             handlePaint.textSize = context.sp(11f)
             canvas.drawText(label, dp(8f), height - dp(10f), handlePaint)
         }
+    }
+
+    /** Dashed line from a parented clip to its null, so the hierarchy is visible while editing. */
+    private fun drawParentLink(c: Canvas, clip: Clip, box: FloatArray) {
+        val p = project ?: return
+        val parent = Parenting.parentOf(p, clip) ?: return
+        val pv = Parenting.world(p, parent, positionUs)
+        val x = width / 2 + pv.x * width
+        val y = height / 2 + pv.y * height
+        c.drawLine(box[0], box[1], x, y, linkPaint)
+        c.drawCircle(x, y, dp(3f), linkPaint)
     }
 
     // region Gestures -------------------------------------------------------------------------------
@@ -290,15 +322,14 @@ class TransformOverlayView @JvmOverloads constructor(
         if ((sx && !snappedX) || (sy && !snappedY)) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         snappedX = sx
         snappedY = sy
-        return v.copy(
-            x = (if (sx) 0f else v.x).coerceIn(TransformProperty.POSITION_X.min, TransformProperty.POSITION_X.max),
-            y = (if (sy) 0f else v.y).coerceIn(TransformProperty.POSITION_Y.min, TransformProperty.POSITION_Y.max),
-        )
+        // No range clamp here: parented clips can legitimately sit outside -1..1 in canvas space.
+        return v.copy(x = if (sx) 0f else v.x, y = if (sy) 0f else v.y)
     }
 
     // endregion
 
     companion object {
         private const val SNAP_FRACTION = 0.015f
+        private const val NULL_BOX_FRACTION = 0.16f
     }
 }

@@ -12,18 +12,18 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
-import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -33,26 +33,30 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import com.vvfx.core.model.AudioClip
+import com.vvfx.core.model.BookmarkColors
+import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.ExportPreset
-import com.vvfx.core.model.ExportProgress
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TransformValues
 import com.vvfx.core.model.TrimEdge
 import com.vvfx.core.ui.DragHandleView
-import com.vvfx.core.ui.ModeSwitcherView
 import com.vvfx.core.ui.R as UiR
+import com.vvfx.core.ui.SquircleToolButton
 import com.vvfx.core.ui.VvfxColors
 import com.vvfx.core.ui.VvfxEase
 import com.vvfx.core.ui.dp
 import com.vvfx.core.ui.pressScale
+import com.vvfx.feature.editor.panels.AudioPanel
 import com.vvfx.feature.editor.panels.ColorPanel
 import com.vvfx.feature.editor.panels.EditorPanel
-import com.vvfx.feature.editor.panels.MixerPanel
-import com.vvfx.feature.editor.panels.NodePanel
+import com.vvfx.feature.editor.panels.EffectsPanel
 import com.vvfx.feature.editor.panels.PropertiesPanel
+import com.vvfx.feature.editor.panels.SwatchRow
 import com.vvfx.feature.export.ExportEngine
 import com.vvfx.feature.export.ExportSheet
 import com.vvfx.feature.preview.PreviewView
@@ -61,9 +65,12 @@ import com.vvfx.feature.timeline.PlayheadView
 import com.vvfx.feature.timeline.TimelineView
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
- * The editor: top bar, preview, mode switcher, smart panel and timeline stacked in portrait.
+ * The editor, stacked in portrait: top bar, preview, timeline and a bottom zone. The bottom zone
+ * is either the tool bar (squircle buttons) or, when a tool or clip is opened, an editor panel
+ * that fills the bottom half while a shorter timeline stays visible above it.
  * All editing goes through [EditorViewModel]; this class wires views to it.
  */
 @AndroidEntryPoint
@@ -72,13 +79,17 @@ class EditorActivity : AppCompatActivity() {
     private val vm: EditorViewModel by viewModels()
 
     private lateinit var root: LinearLayout
+    private lateinit var topBar: View
     private lateinit var previewZone: View
     private lateinit var preview: PreviewView
     private lateinit var timeline: TimelineView
     private lateinit var playhead: PlayheadView
+    private lateinit var panelSheet: LinearLayout
     private lateinit var panelContainer: FrameLayout
-    private lateinit var modeSwitcher: ModeSwitcherView
+    private lateinit var panelTitle: TextView
+    private lateinit var panelActions: List<ImageButton>
     private lateinit var handle: DragHandleView
+    private lateinit var toolBar: View
     private lateinit var playButton: ImageButton
     private lateinit var timecode: TextView
     private lateinit var durationText: TextView
@@ -87,18 +98,28 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var redoButton: ImageButton
     private lateinit var busy: ProgressBar
     private lateinit var visuals: EditorVisuals
-    private lateinit var panels: Map<EditorMode, EditorPanel>
-    private val selectionTools = mutableListOf<View>()
-    private var keyframeTool: View? = null
+    private lateinit var panels: Map<PanelKind, EditorPanel>
 
-    private var panelHeight = -1
-    private var panelDefault = 0
+    /** Tool buttons that light up while their panel is open. */
+    private val panelTools = mutableMapOf<PanelKind, SquircleToolButton>()
+    private val selectionTools = mutableListOf<SquircleToolButton>()
+
+    /** 0 = tool bar showing, 1 = panel fully open. Animated between the two. */
+    private var openFraction = 0f
+    private var targetFraction = 0f
+    private var shownPanel: PanelKind? = null
     private var panelAnimator: ValueAnimator? = null
+    private var laidOutHeight = 0
+
     private var exportSheet: ExportSheet? = null
     private var pendingExport: ExportPreset? = null
     private var lutTarget: String? = null
     private var lastMainClipCount = -1
     private var lastPanelBindMs = 0L
+
+    private val closePanelOnBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = vm.closePanel()
+    }
 
     private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMPORT)) { uris ->
         vm.importMedia(uris)
@@ -124,11 +145,15 @@ class EditorActivity : AppCompatActivity() {
         timeline.playheadView = playhead
         setupTopBar()
         setupTransport()
-        setupModes()
+        setupPanels()
         setupTools()
         setupTimeline()
         setupPreview()
-        root.doOnLayout { layoutZones() }
+        onBackPressedDispatcher.addCallback(this, closePanelOnBack)
+        root.doOnLayout { applyLayout() }
+        root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            if (bottom - top != laidOutHeight) root.post { applyLayout() }
+        }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -161,13 +186,16 @@ class EditorActivity : AppCompatActivity() {
 
     private fun bindViews() {
         root = findViewById(R.id.editorRoot)
+        topBar = findViewById(R.id.topBar)
         previewZone = findViewById(R.id.previewZone)
         preview = findViewById(R.id.preview)
         timeline = findViewById(R.id.timeline)
         playhead = findViewById(R.id.playhead)
+        panelSheet = findViewById(R.id.panelSheet)
         panelContainer = findViewById(R.id.panelContainer)
-        modeSwitcher = findViewById(R.id.modeSwitcher)
+        panelTitle = findViewById(R.id.panelTitle)
         handle = findViewById(R.id.panelHandle)
+        toolBar = findViewById(R.id.toolBar)
         playButton = findViewById(R.id.playButton)
         timecode = findViewById(R.id.timecode)
         durationText = findViewById(R.id.duration)
@@ -175,7 +203,6 @@ class EditorActivity : AppCompatActivity() {
         undoButton = findViewById(R.id.undoButton)
         redoButton = findViewById(R.id.redoButton)
         busy = findViewById(R.id.busy)
-        panelContainer.clipToOutline = true
     }
 
     override fun onStart() {
@@ -232,98 +259,106 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupModes() {
-        modeSwitcher.items = listOf(
-            ModeSwitcherView.Item("Timeline", UiR.drawable.ic_timeline),
-            ModeSwitcherView.Item("Nodes", UiR.drawable.ic_nodes),
-            ModeSwitcherView.Item("Color", UiR.drawable.ic_color),
-            ModeSwitcherView.Item("Audio", UiR.drawable.ic_mixer),
-        )
-        modeSwitcher.onSelected = { index ->
-            vm.setMode(EditorMode.entries[index])
-            if (panelHeight == 0) animatePanelTo(panelDefault)
-        }
+    private fun setupPanels() {
         panels = mapOf(
-            EditorMode.TIMELINE to PropertiesPanel(this, vm, ::showTextEditor),
-            EditorMode.NODES to NodePanel(this, vm),
-            EditorMode.COLOR to ColorPanel(this, vm) { clipId ->
+            PanelKind.PROPERTIES to PropertiesPanel(
+                this,
+                vm,
+                onEditText = ::showTextEditor,
+                onRenameClip = ::showRenameClipDialog,
+                onEditBookmark = ::showBookmarkEditor,
+            ),
+            PanelKind.EFFECTS to EffectsPanel(this, vm),
+            PanelKind.COLOR to ColorPanel(this, vm) { clipId ->
                 lutTarget = clipId
                 pickLut.launch(arrayOf("*/*"))
             },
-            EditorMode.AUDIO to MixerPanel(this, vm),
+            PanelKind.AUDIO to AudioPanel(this, vm) { pickAudio.launch(arrayOf("audio/*")) },
         )
         panels.values.forEach { panel ->
             panel.visibility = View.GONE
             panelContainer.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        findViewById<ImageButton>(R.id.panelClose).apply {
+            pressScale()
+            setOnClickListener { vm.closePanel() }
+        }
+        val split = findViewById<ImageButton>(R.id.panelSplit)
+        val duplicate = findViewById<ImageButton>(R.id.panelDuplicate)
+        val delete = findViewById<ImageButton>(R.id.panelDelete)
+        split.setOnClickListener { vm.split() }
+        duplicate.setOnClickListener { vm.duplicateSelected() }
+        delete.setOnClickListener { vm.deleteSelected() }
+        delete.imageTintList = android.content.res.ColorStateList.valueOf(VvfxColors.RED)
+        panelActions = listOf(split, duplicate, delete)
+        panelActions.forEach { it.pressScale() }
+
         handle.listener = object : DragHandleView.Listener {
             override fun onHandleDrag(dy: Float) {
                 panelAnimator?.cancel()
-                setPanelHeight((panelHeight - dy).toInt())
+                val open = panelOpenHeight().coerceAtLeast(1)
+                openFraction = (openFraction - dy / open).coerceIn(0f, 1f)
+                applyLayout()
             }
 
             override fun onHandleRelease(velocityY: Float) {
-                val target = when {
-                    velocityY > FLING_VELOCITY || panelHeight < dp(64) -> 0
-                    velocityY < -FLING_VELOCITY && panelHeight < panelDefault -> panelDefault
-                    else -> panelHeight
+                if (velocityY > FLING_VELOCITY || openFraction < CLOSE_THRESHOLD) {
+                    vm.closePanel()
+                    animateTo(0f)
+                } else {
+                    animateTo(1f)
                 }
-                animatePanelTo(target)
             }
 
-            override fun onHandleTap() = animatePanelTo(if (panelHeight == 0) panelDefault else 0)
+            override fun onHandleTap() = vm.closePanel()
         }
     }
 
     private fun setupTools() {
         val row = findViewById<LinearLayout>(R.id.toolsRow)
-        fun tool(icon: Int, label: String, needsSelection: Boolean = false, action: () -> Unit): View {
-            val v = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                contentDescription = label
-                isClickable = true
-                isFocusable = true
-                addView(
-                    ImageView(context).apply {
-                        setImageResource(icon)
-                        imageTintList = ContextCompat.getColorStateList(context, UiR.color.vvfx_icon_tint)
-                        setDuplicateParentStateEnabled(true)
-                    },
-                    LinearLayout.LayoutParams(dp(22), dp(22)),
-                )
-                addView(
-                    TextView(context).apply {
-                        text = label
-                        textSize = 10f
-                        setTextColor(ContextCompat.getColorStateList(context, UiR.color.vvfx_chip_text))
-                        setDuplicateParentStateEnabled(true)
-                        setPadding(0, dp(3), 0, 0)
-                    },
-                )
-                pressScale()
-                setOnClickListener { action() }
-            }
-            row.addView(v, LinearLayout.LayoutParams(dp(62), ViewGroup.LayoutParams.MATCH_PARENT))
-            if (needsSelection) selectionTools += v
-            return v
+        fun tool(icon: Int, label: String, tint: Int = VvfxColors.TEXT_PRIMARY, action: () -> Unit): SquircleToolButton {
+            val b = SquircleToolButton(this, icon, label, tint)
+            b.setOnClickListener { action() }
+            row.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            return b
+        }
+        fun divider() = row.addView(
+            View(this).apply { setBackgroundColor(VvfxColors.BORDER) },
+            LinearLayout.LayoutParams(dp(1), dp(36)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            },
+        )
+
+        tool(UiR.drawable.ic_timeline, "Timeline") {
+            vm.select(null)
+            timeline.zoomToFit()
+            vm.openPanel(PanelKind.PROPERTIES)
         }
         tool(UiR.drawable.ic_film, "Media") { launchMediaPicker() }
-        tool(UiR.drawable.ic_audio, "Audio") { pickAudio.launch(arrayOf("audio/*")) }
-        tool(UiR.drawable.ic_text, "Text") { vm.addText()?.let(::showTextEditor) }
-        tool(UiR.drawable.ic_effect, "Adjust") { vm.addAdjustment() }
-        row.addView(View(this).apply { setBackgroundColor(VvfxColors.BORDER) }, LinearLayout.LayoutParams(dp(1), dp(28)).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            marginStart = dp(4)
-            marginEnd = dp(4)
-        })
-        tool(UiR.drawable.ic_split, "Split") { vm.split() }
-        tool(UiR.drawable.ic_duplicate, "Duplicate", needsSelection = true) { vm.duplicateSelected() }
-        tool(UiR.drawable.ic_delete, "Delete", needsSelection = true) { vm.deleteSelected() }
-        keyframeTool = tool(UiR.drawable.ic_keyframe, "Keyframe", needsSelection = true) {
-            vm.state.value.selectedClipId?.let(vm::toggleAllKeyframes)
+        panelTools[PanelKind.AUDIO] = tool(UiR.drawable.ic_audio, "Audio") { vm.openPanel(PanelKind.AUDIO) }
+        tool(UiR.drawable.ic_text, "Text") {
+            vm.addText()?.let { id ->
+                vm.openPanel(PanelKind.PROPERTIES)
+                showTextEditor(id)
+            }
         }
-        tool(UiR.drawable.ic_timeline, "Fit") { timeline.zoomToFit() }
+        divider()
+        panelTools[PanelKind.EFFECTS] = tool(UiR.drawable.ic_effect, "Effects") { vm.openPanel(PanelKind.EFFECTS) }
+        panelTools[PanelKind.COLOR] = tool(UiR.drawable.ic_color, "Color") { vm.openPanel(PanelKind.COLOR) }
+        tool(UiR.drawable.ic_adjust, "Adjust") { vm.addAdjustment() }
+        tool(UiR.drawable.ic_null, "Null") { vm.addNull() }
+        divider()
+        tool(UiR.drawable.ic_keyframe, "Keyframe", tint = VvfxColors.KEYFRAME) {
+            vm.pause()
+            vm.keyframeAtPlayhead()
+        }
+        tool(UiR.drawable.ic_bookmark, "Bookmark") { addBookmarkAtPlayhead() }
+        divider()
+        tool(UiR.drawable.ic_split, "Split") { vm.split() }
+        selectionTools += tool(UiR.drawable.ic_duplicate, "Duplicate") { vm.duplicateSelected() }
+        selectionTools += tool(UiR.drawable.ic_delete, "Delete", tint = VvfxColors.RED) { vm.deleteSelected() }
     }
 
     private fun setupTimeline() {
@@ -335,10 +370,7 @@ class EditorActivity : AppCompatActivity() {
                 vm.player.setScrubbing(active)
             }
 
-            override fun onClipSelected(clipId: String?) {
-                vm.select(clipId)
-                if (clipId != null && panelHeight == 0) animatePanelTo(panelDefault)
-            }
+            override fun onClipSelected(clipId: String?) = selectAndOpen(clipId)
 
             override fun onClipMoved(clipId: String, newStartUs: Long, targetLayerId: String) =
                 vm.moveClip(clipId, newStartUs, targetLayerId)
@@ -357,6 +389,15 @@ class EditorActivity : AppCompatActivity() {
             }
 
             override fun onAddMedia() = launchMediaPicker()
+
+            override fun onBookmarkTap(bookmarkId: String) {
+                vm.pause()
+                vm.project?.bookmark(bookmarkId)?.let { vm.seekTo(it.timeUs) }
+                showBookmarkEditor(bookmarkId)
+            }
+
+            override fun onBookmarkMoved(bookmarkId: String, timeUs: Long, final: Boolean) =
+                vm.moveBookmark(bookmarkId, timeUs, final)
         }
     }
 
@@ -365,46 +406,89 @@ class EditorActivity : AppCompatActivity() {
             override fun onTransformChanged(clipId: String, values: TransformValues, final: Boolean) =
                 vm.setTransformValues(clipId, values, final)
 
-            override fun onTapClip(clipId: String?) {
-                vm.select(clipId)
-                if (clipId != null && panelHeight == 0) animatePanelTo(panelDefault)
-            }
+            override fun onTapClip(clipId: String?) = selectAndOpen(clipId)
 
             override fun onDoubleTapClip(clipId: String) = showTextEditor(clipId)
         }
     }
 
-    /** Splits the height between the zones: preview ~35%, panel ~22%, timeline the rest. */
-    private fun layoutZones() {
+    /** Tapping a clip selects it and, if no editor is open, opens its properties. */
+    private fun selectAndOpen(clipId: String?) {
+        vm.select(clipId)
+        if (clipId != null && vm.state.value.panel == null) vm.openPanel(PanelKind.PROPERTIES)
+    }
+
+    // endregion
+
+    // region Layout: tool bar <-> bottom-half panel ------------------------------------------------------
+
+    private fun panelOpenHeight(): Int = (root.height * PANEL_FRACTION).roundToInt()
+
+    /** Sizes the zones for [openFraction], interpolating between the closed and open layouts. */
+    private fun applyLayout() {
         val h = root.height
-        previewZone.layoutParams = previewZone.layoutParams.apply { height = (h * PREVIEW_FRACTION).toInt() }
-        panelDefault = (h * PANEL_FRACTION).toInt()
-        setPanelHeight(if (panelHeight < 0) panelDefault else panelHeight)
+        if (h == 0) return
+        laidOutHeight = h
+        val t = openFraction
+        val toolFull = resources.getDimensionPixelSize(UiR.dimen.vvfx_tool_bar_height)
+        val panelOpen = panelOpenHeight()
+        val previewClosed = (h * PREVIEW_FRACTION).roundToInt()
+        val previewOpen = (h - topBar.height - panelOpen - dp(MIN_TIMELINE_DP)).coerceIn(dp(MIN_PREVIEW_DP), previewClosed)
+        previewZone.setHeight(lerp(previewClosed, previewOpen, t))
+        panelSheet.setHeight((panelOpen * t).roundToInt())
+        toolBar.setHeight((toolFull * (1f - t)).roundToInt())
+        panelSheet.visibility = if (t > 0f) View.VISIBLE else View.GONE
+        toolBar.visibility = if (t < 1f) View.VISIBLE else View.GONE
     }
 
-    private fun maxPanelHeight(): Int {
-        val used = findViewById<View>(R.id.topBar).height + previewZone.layoutParams.height + modeSwitcher.height +
-            handle.height + findViewById<View>(R.id.toolsScroll).height + dp(MIN_TIMELINE_DP)
-        return (root.height - used).coerceAtLeast(panelDefault)
-    }
-
-    private fun setPanelHeight(px: Int) {
-        val v = px.coerceIn(0, maxPanelHeight())
-        if (v == panelHeight && panelContainer.layoutParams.height == v) return
-        panelHeight = v
-        panelContainer.layoutParams = panelContainer.layoutParams.apply { height = v }
-        panelContainer.visibility = if (v == 0) View.INVISIBLE else View.VISIBLE
-    }
-
-    private fun animatePanelTo(target: Int) {
+    private fun animateTo(target: Float) {
+        targetFraction = target
         panelAnimator?.cancel()
-        panelAnimator = ValueAnimator.ofInt(panelHeight.coerceAtLeast(0), target).apply {
-            duration = 220
+        if (root.height == 0) {
+            openFraction = target
+            return
+        }
+        panelAnimator = ValueAnimator.ofFloat(openFraction, target).apply {
+            duration = (PANEL_ANIM_MS * kotlin.math.abs(target - openFraction)).toLong().coerceAtLeast(120)
             interpolator = VvfxEase
-            addUpdateListener { setPanelHeight(it.animatedValue as Int) }
+            addUpdateListener {
+                openFraction = it.animatedValue as Float
+                applyLayout()
+            }
             start()
         }
     }
+
+    /** Shows the requested panel (or the tool bar) and keeps the closing panel visible while it slides away. */
+    private fun syncPanel(s: EditorState) {
+        val kind = s.panel
+        if (kind != null && kind != shownPanel) {
+            shownPanel = kind
+            panels.forEach { (k, v) -> v.visibility = if (k == kind) View.VISIBLE else View.GONE }
+            panels[kind]?.bind(s, vm.positionUs)
+        }
+        panelTools.forEach { (k, b) -> b.active = k == kind }
+        closePanelOnBack.isEnabled = kind != null
+        val want = if (kind != null) 1f else 0f
+        if (want != targetFraction) animateTo(want)
+        shownPanel?.let { panelTitle.text = titleFor(it, s) }
+        val showActions = kind == PanelKind.PROPERTIES && s.selectedClip != null
+        panelActions.forEach { it.visibility = if (showActions) View.VISIBLE else View.GONE }
+    }
+
+    private fun titleFor(kind: PanelKind, s: EditorState): String =
+        if (kind != PanelKind.PROPERTIES) {
+            kind.title
+        } else {
+            when (s.selectedClip) {
+                null -> "Timeline"
+                is MediaClip -> "Video"
+                is TextClip -> "Text"
+                is AudioClip -> "Audio clip"
+                is EffectClip -> "Adjustment layer"
+                is NullClip -> "Null"
+            }
+        }
 
     // endregion
 
@@ -421,21 +505,18 @@ class EditorActivity : AppCompatActivity() {
         undoButton.isEnabled = s.canUndo
         redoButton.isEnabled = s.canRedo
         busy.visibility = if (s.busy) View.VISIBLE else View.GONE
-        if (modeSwitcher.selectedIndex != s.mode.ordinal) modeSwitcher.select(s.mode.ordinal, animate = true, notify = false)
-        panels.forEach { (mode, panel) -> panel.visibility = if (mode == s.mode) View.VISIBLE else View.GONE }
 
         timeline.setProject(p, s.selectedClipId)
         val pos = vm.positionUs
         preview.bind(p, pos, s.selectedClipId)
         durationText.text = TimeFormat.timecode(p.durationUs, p.fps)
-        val sel = s.selectedClip
-        selectionTools.forEach { it.isEnabled = sel != null; it.alpha = if (sel != null) 1f else 0.4f }
-        keyframeTool?.let { val ok = sel is MediaClip || sel is TextClip; it.isEnabled = ok; it.alpha = if (ok) 1f else 0.4f }
-        panels[s.mode]?.bind(s, pos)
+        val hasSelection = s.selectedClip != null
+        selectionTools.forEach { it.isEnabled = hasSelection }
+        syncPanel(s)
+        shownPanel?.let { panels[it]?.bind(s, pos) }
 
         val mainCount = p.mainLayer.clips.size
-        if (lastMainClipCount == 0 && mainCount > 0) timeline.zoomToFit()
-        if (lastMainClipCount == -1 && mainCount > 0) timeline.zoomToFit()
+        if ((lastMainClipCount <= 0) && mainCount > 0) timeline.zoomToFit()
         lastMainClipCount = mainCount
     }
 
@@ -447,9 +528,9 @@ class EditorActivity : AppCompatActivity() {
         preview.bind(p, us, s.selectedClipId)
         // Keyframe indicators and the grade target follow the playhead; refresh at ~10 Hz.
         val now = android.os.SystemClock.uptimeMillis()
-        if (!vm.player.isPlaying.value || now - lastPanelBindMs > PANEL_REFRESH_MS) {
+        if (shownPanel != null && (!vm.player.isPlaying.value || now - lastPanelBindMs > PANEL_REFRESH_MS)) {
             lastPanelBindMs = now
-            panels[s.mode]?.bind(s, us)
+            shownPanel?.let { panels[it]?.bind(s, us) }
         }
     }
 
@@ -522,6 +603,72 @@ class EditorActivity : AppCompatActivity() {
             .also { edit.requestFocus() }
     }
 
+    private fun showRenameClipDialog(clipId: String) {
+        val clip = vm.project?.clip(clipId) ?: return
+        val (view, edit) = textField(clip.displayName, "Name", multiLine = false)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (clip is NullClip) "Rename null" else "Rename layer")
+            .setView(view)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Rename") { _, _ -> vm.renameClip(clipId, edit.text?.toString().orEmpty()) }
+            .show()
+            .also { edit.requestFocus() }
+    }
+
+    /** Drops a bookmark at the playhead; if one is already on this frame, opens it instead. */
+    private fun addBookmarkAtPlayhead() {
+        val before = vm.project?.bookmarks?.size ?: return
+        val id = vm.addBookmark() ?: return
+        if ((vm.project?.bookmarks?.size ?: 0) > before) {
+            Snackbar.make(root, "Bookmark added", Snackbar.LENGTH_SHORT)
+                .setAction("Edit") { showBookmarkEditor(id) }
+                .also { if (toolBar.visibility == View.VISIBLE) it.anchorView = toolBar }
+                .show()
+        } else {
+            showBookmarkEditor(id)
+        }
+    }
+
+    private fun showBookmarkEditor(bookmarkId: String) {
+        val p = vm.project ?: return
+        val mark = p.bookmark(bookmarkId) ?: return
+        var color = mark.color
+        val (field, edit) = textField(mark.name, "Name", multiLine = false)
+        lateinit var swatches: SwatchRow
+        swatches = SwatchRow(this, BookmarkColors.palette) { c ->
+            color = c
+            swatches.select(c)
+        }
+        swatches.select(color)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(field)
+            addView(
+                TextView(context).apply {
+                    text = "Colour"
+                    setTextColor(VvfxColors.TEXT_SECONDARY)
+                    textSize = 12f
+                    setPadding(dp(24), dp(14), dp(24), dp(8))
+                },
+            )
+            addView(
+                HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    setPadding(dp(24), 0, dp(14), 0)
+                    clipToPadding = false
+                    addView(swatches)
+                },
+            )
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Bookmark · ${TimeFormat.timecode(mark.timeUs, p.fps)}")
+            .setView(body)
+            .setNeutralButton("Delete") { _, _ -> vm.deleteBookmark(bookmarkId) }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> vm.updateBookmark(bookmarkId, edit.text?.toString().orEmpty(), color) }
+            .show()
+    }
+
     private fun showRenameDialog() {
         val p = vm.project ?: return
         val (view, edit) = textField(p.name, "Project name", multiLine = false)
@@ -559,7 +706,9 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun message(text: String) {
-        Snackbar.make(root, text, Snackbar.LENGTH_SHORT).show()
+        Snackbar.make(root, text, Snackbar.LENGTH_SHORT)
+            .also { if (toolBar.visibility == View.VISIBLE) it.anchorView = toolBar }
+            .show()
     }
 
     private fun displayName(uri: Uri): String = runCatching {
@@ -572,11 +721,26 @@ class EditorActivity : AppCompatActivity() {
 
     companion object {
         private const val MAX_IMPORT = 20
-        private const val PREVIEW_FRACTION = 0.35f
-        private const val PANEL_FRACTION = 0.22f
+        /** Preview share of the screen while the tool bar shows. */
+        private const val PREVIEW_FRACTION = 0.40f
+        /** An open panel takes the bottom half. */
+        private const val PANEL_FRACTION = 0.5f
         private const val MIN_TIMELINE_DP = 120
+        private const val MIN_PREVIEW_DP = 150
+        private const val CLOSE_THRESHOLD = 0.65f
+        private const val PANEL_ANIM_MS = 260L
         private const val FLING_VELOCITY = 1500f
         private const val PANEL_REFRESH_MS = 100L
+
+        private fun lerp(a: Int, b: Int, t: Float): Int = (a + (b - a) * t).roundToInt()
+
+        private fun View.setHeight(px: Int) {
+            val lp = layoutParams
+            if (lp.height != px) {
+                lp.height = px
+                layoutParams = lp
+            }
+        }
 
         fun intent(context: Context, projectId: String): Intent =
             Intent(context, EditorActivity::class.java).putExtra(EditorViewModel.EXTRA_PROJECT_ID, projectId)
