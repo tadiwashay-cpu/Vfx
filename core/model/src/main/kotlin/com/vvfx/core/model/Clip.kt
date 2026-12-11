@@ -266,3 +266,26 @@ fun fadeGain(localUs: Long, durationUs: Long, fadeInUs: Long, fadeOutUs: Long): 
 
 /** Minimum length a clip can be trimmed to. */
 const val MIN_CLIP_US = 100_000L
+
+/**
+ * Moves every keyframe at clip-local [fromUs] (transform and effect parameters alike) to [toUs],
+ * clamped to the clip. Returns null when the move would land on another keyframe of the same
+ * property, so a drag can stop at the neighbour instead of merging two keys.
+ */
+fun Clip.moveKeyframes(fromUs: Long, toUs: Long, toleranceUs: Long = AnimatableProperty.KEYFRAME_TOLERANCE_US): Clip? {
+    val to = toUs.coerceIn(0L, durationUs)
+    var blocked = false
+    fun shift(p: AnimatableProperty): AnimatableProperty {
+        val i = p.keyframes.indexOfFirst { kotlin.math.abs(it.timeUs - fromUs) <= toleranceUs }
+        if (i < 0) return p
+        if (p.keyframes.withIndex().any { (j, k) -> j != i && kotlin.math.abs(k.timeUs - to) < AnimatableProperty.MIN_KEYFRAME_GAP_US }) {
+            blocked = true
+            return p
+        }
+        return p.copy(keyframes = p.keyframes.mapIndexed { j, k -> if (j == i) k.copy(timeUs = to) else k }.sortedBy { it.timeUs })
+    }
+    var out: Clip = this
+    transformOrNull?.let { out = out.withTransform(it.map(::shift)) }
+    effectsOrNull?.let { stack -> out = out.withEffects(stack.map { e -> e.mapAnimated(::shift) }) }
+    return if (blocked) null else out
+}

@@ -84,7 +84,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun showNewProject() {
-        NewProjectSheet(this, vm.defaultName()) { name, canvas -> vm.create(name, canvas) }.show()
+        NewProjectSheet(this, vm.defaultName()) { name, canvas, fps -> vm.create(name, canvas, fps) }.show()
     }
 
     private fun showProjectMenu(project: ProjectSummary, anchor: View) {

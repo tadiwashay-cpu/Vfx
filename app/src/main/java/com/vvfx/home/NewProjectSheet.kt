@@ -9,9 +9,13 @@ import android.widget.TextView
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.vvfx.R
 import com.vvfx.core.model.Canvas
+import com.vvfx.core.model.Project
 import com.vvfx.core.ui.dp
 import com.vvfx.core.ui.pressScale
 
@@ -19,10 +23,11 @@ import com.vvfx.core.ui.pressScale
 class NewProjectSheet(
     context: Context,
     defaultName: String,
-    private val onCreate: (name: String, canvas: Canvas) -> Unit,
+    private val onCreate: (name: String, canvas: Canvas, fps: Int) -> Unit,
 ) : BottomSheetDialog(context) {
 
     private var selected = Canvas.PORTRAIT_9_16
+    private var fps = 30
     private val tiles = LinkedHashMap<Canvas, AspectTileView>()
 
     init {
@@ -49,11 +54,12 @@ class NewProjectSheet(
             tiles[canvas] = tile
         }
         refresh(hint)
+        setupFps(view)
 
         val create = view.findViewById<MaterialButton>(R.id.createButton)
         create.pressScale()
         val submit = {
-            onCreate(nameInput.text?.toString().orEmpty(), selected)
+            onCreate(nameInput.text?.toString().orEmpty(), selected, fps)
             dismiss()
         }
         create.setOnClickListener { submit() }
@@ -65,6 +71,40 @@ class NewProjectSheet(
                 false
             }
         }
+    }
+
+    /** Common rates as chips; the slider reaches any whole rate from 1 to 120. */
+    private fun setupFps(view: android.view.View) {
+        val value = view.findViewById<TextView>(R.id.fpsValue)
+        val chips = view.findViewById<ChipGroup>(R.id.fpsChips)
+        val slider = view.findViewById<Slider>(R.id.fpsSlider)
+        val common = listOf(24, 25, 30, 50, 60, 120)
+        val ids = common.associateWith { rate ->
+            val chip = Chip(context).apply {
+                text = "$rate"
+                isCheckable = true
+                id = android.view.View.generateViewId()
+            }
+            chips.addView(chip)
+            chip.id
+        }
+        var syncing = false
+        fun show(rate: Int, fromSlider: Boolean) {
+            fps = rate.coerceIn(Project.MIN_FPS, Project.MAX_FPS)
+            value.text = "$fps fps"
+            syncing = true
+            if (!fromSlider) slider.value = fps.toFloat()
+            val id = ids[fps]
+            if (id != null) chips.check(id) else chips.clearCheck()
+            syncing = false
+        }
+        chips.setOnCheckedStateChangeListener { _, checked ->
+            if (syncing) return@setOnCheckedStateChangeListener
+            val rate = ids.entries.firstOrNull { it.value == checked.firstOrNull() }?.key ?: return@setOnCheckedStateChangeListener
+            show(rate, fromSlider = false)
+        }
+        slider.addOnChangeListener { _, v, fromUser -> if (fromUser) show(v.toInt(), fromSlider = true) }
+        show(fps, fromSlider = false)
     }
 
     private fun refresh(hint: TextView) {

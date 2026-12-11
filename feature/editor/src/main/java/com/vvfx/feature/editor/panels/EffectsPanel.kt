@@ -1,6 +1,8 @@
 package com.vvfx.feature.editor.panels
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.core.widget.TextViewCompat
 import android.view.Gravity
 import android.view.View
@@ -28,6 +30,14 @@ import com.vvfx.core.ui.selectIndex
 import com.vvfx.core.ui.setChoices
 import com.vvfx.feature.editor.EditorState
 import com.vvfx.feature.editor.EditorViewModel
+import com.vvfx.feature.editor.SavedPreset
+import com.vvfx.feature.effects.FxThumbnailer
+import com.vvfx.core.model.EffectStack
+import com.vvfx.core.model.PresetImport
+import android.widget.HorizontalScrollView
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
 
 /**
  * The effect stack of the selected video or adjustment clip (or the video under the playhead):
@@ -38,12 +48,24 @@ import com.vvfx.feature.editor.EditorViewModel
  * stop animating. Once a setting is animated, moving its slider sets a keyframe at the playhead.
  * Tapping a card selects it (highlighted).
  */
+@OptIn(UnstableApi::class)
 class EffectsPanel(
     context: Context,
     private val vm: EditorViewModel,
     private val onImportPreset: () -> Unit,
     private val onShowPresetLog: () -> Unit,
+    private val onOpenSavedPreset: (SavedPreset) -> Unit,
+    private val onSavedPresetMenu: (SavedPreset, View) -> Unit,
 ) : EditorPanel(context) {
+
+    private val thumbs = FxThumbnailer.get(context)
+    private val scope = MainScope()
+    private val savedRow = context.horizontal()
+    private val savedScroll = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(savedRow)
+    }
+    private val savedTiles = HashMap<String, FxTile>()
 
     private val scroll = NestedScrollView(context)
     private val content = context.vertical().apply { setPadding(dp(14), dp(4), dp(14), dp(16)) }
@@ -51,7 +73,7 @@ class EffectsPanel(
         gravity = Gravity.CENTER
         setPadding(dp(24), 0, dp(24), 0)
         addView(
-            context.bodyText("Select a video or an adjustment layer, or move the playhead over a video, to add effects.").apply { gravity = Gravity.CENTER },
+            context.bodyText("Select a clip").apply { gravity = Gravity.CENTER },
         )
         addView(
             presetActions(context).apply { gravity = Gravity.CENTER },
@@ -61,7 +83,7 @@ class EffectsPanel(
     private val title = context.titleText()
     private val subtitle = context.monoText()
     private val stackBox = context.vertical()
-    private val stackEmpty = context.bodyText("No effects yet. Tap one below to add it.").apply { setPadding(0, dp(6), 0, dp(6)) }
+    private val stackEmpty = context.bodyText("No effects").apply { setPadding(0, dp(6), 0, dp(6)) }
     private val keyframeBar = context.horizontal()
     private val keyframeInfo = context.monoText()
 
@@ -81,7 +103,7 @@ class EffectsPanel(
 
         content.addView(title)
         content.addView(subtitle)
-        content.addView(context.sectionLabel("Effects, applied top to bottom"))
+        content.addView(context.sectionLabel("Stack"))
         keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_prev, "Previous keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = false) } })
         keyframeBar.addView(keyframeInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_next, "Next keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = true) } })
@@ -90,12 +112,45 @@ class EffectsPanel(
         content.addView(keyframeBar)
         content.addView(stackEmpty)
         content.addView(stackBox)
-        content.addView(context.sectionLabel("After Effects presets"))
+        content.addView(context.sectionLabel("My presets"))
         content.addView(presetActions(context))
+        content.addView(savedScroll.withMargins(top = dp(6)))
         content.addView(context.sectionLabel("v_ effects"))
         content.addView(palette(EffectType.vEffects))
         content.addView(context.sectionLabel("Built-in effects"))
         content.addView(palette(EffectType.entries - EffectType.vEffects.toSet()))
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancelChildren()
+    }
+
+    /** Shows the presets kept in the app, each pictured at its strongest moment. */
+    fun setSavedPresets(presets: List<SavedPreset>) {
+        savedRow.removeAllViews()
+        savedScroll.visibility = if (presets.isEmpty()) View.GONE else View.VISIBLE
+        presets.forEach { saved ->
+            val tile = savedTiles.getOrPut(saved.id) { FxTile(context, saved.name).also { loadPresetThumb(saved, it) } }
+            tile.setLabel(saved.name)
+            tile.setOnClickListener { onOpenSavedPreset(saved) }
+            tile.setOnLongClickListener { onSavedPresetMenu(saved, it); true }
+            (tile.parent as? ViewGroup)?.removeView(tile)
+            savedRow.addView(tile, tileParams())
+        }
+    }
+
+    private fun loadPresetThumb(saved: SavedPreset, tile: FxTile) {
+        tile.show(thumbs.sample)
+        scope.launch {
+            val preset = vm.readSavedPreset(saved.id).getOrNull() ?: return@launch
+            val effects = PresetImport.convert(preset).effects
+            tile.show(thumbs.render(effects, EffectStack.liveliestTime(effects)))
+        }
+    }
+
+    private fun tileParams() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        marginEnd = dp(8)
     }
 
     /** Import an .ffx, and the log of effects presets asked for that VVFX doesn't have yet. */
@@ -113,21 +168,26 @@ class EffectsPanel(
         setOnClickListener { onClick() }
     }
 
-    private fun palette(types: List<EffectType>): ChipGroup {
-        val palette = ChipGroup(context).apply { chipSpacingHorizontal = dp(6); chipSpacingVertical = dp(2) }
+    /** A scrolling row of effects, each pictured on the sample with its default settings. */
+    private fun palette(types: List<EffectType>): View {
+        val row = context.horizontal()
         types.forEach { type ->
-            palette.addView(
-                Chip(context).apply {
-                    text = type.label
-                    isCheckable = false
-                    setChipIconResource(UiR.drawable.ic_add)
-                    chipIconSize = dp(14f).toFloat()
-                    pressScale()
-                    setOnClickListener { targetId?.let { vm.addEffect(it, type) } }
-                },
-            )
+            val tile = FxTile(context, type.label)
+            tile.setOnClickListener { targetId?.let { vm.addEffect(it, type) } }
+            row.addView(tile, tileParams())
+            val effects = EffectStack.add(emptyList(), type, "thumb")
+            val cached = thumbs.cached(effects, THUMB_TIME_US)
+            if (cached != null) {
+                tile.show(cached)
+            } else {
+                tile.show(thumbs.sample)
+                scope.launch { tile.show(thumbs.render(effects, THUMB_TIME_US)) }
+            }
         }
-        return palette
+        return HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }.withMargins(top = dp(6))
     }
 
     override fun bind(state: EditorState, positionUs: Long) {
@@ -332,5 +392,10 @@ class EffectsPanel(
         spec.key == "hue" || spec.key.endsWith("Direction") || spec.key == "rotation" || spec.key == "rotate" -> "%.0f°".format(v)
         spec.max <= 2f -> "%.2f".format(v)
         else -> "%.0f".format(v)
+    }
+
+    private companion object {
+        /** Animated built-ins (shake, flicker) are pictured a little way in, not at their first frame. */
+        const val THUMB_TIME_US = 400_000L
     }
 }

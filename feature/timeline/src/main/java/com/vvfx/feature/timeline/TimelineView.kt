@@ -91,6 +91,12 @@ class TimelineView @JvmOverloads constructor(
         /** One of the layer's header switches was tapped. */
         fun onLayerSwitch(layerId: String, switch: LayerSwitch)
         fun onKeyframeTap(clipId: String, timelineUs: Long)
+        /**
+         * Keyframes that were at clip-local [fromUs] when the drag began are being dragged to
+         * [toUs]; [final] on release. Returns false when they can't go there (another keyframe is
+         * in the way), in which case they stay at [lastUs].
+         */
+        fun onKeyframesMoved(clipId: String, fromUs: Long, toUs: Long, lastUs: Long, final: Boolean): Boolean = false
         fun onAddMedia()
         /** A bookmark flag on the ruler was tapped. */
         fun onBookmarkTap(bookmarkId: String) {}
@@ -239,7 +245,7 @@ class TimelineView @JvmOverloads constructor(
 
     // region Gesture state ----------------------------------------------------------------------------
 
-    private enum class Mode { NONE, TRIM, MOVE, BOOKMARK }
+    private enum class Mode { NONE, TRIM, MOVE, BOOKMARK, KEYFRAME }
 
     private var mode = Mode.NONE
     private var scrollAxis = 0
@@ -249,6 +255,11 @@ class TimelineView @JvmOverloads constructor(
     private var interacting = false
 
     private var dragClipId: String? = null
+    /** Keyframe drag: where the dragged keys sit now (clip-local), and whether the finger has moved. */
+    private var kfLocalUs = 0L
+    private var kfOriginUs = 0L
+    private var kfDownX = 0f
+    private var kfMoved = false
     private var dragEdge = TrimEdge.START
     private var dragGrabOffsetUs = 0L
     private var dragEdgeUs = 0L
@@ -782,6 +793,34 @@ class TimelineView @JvmOverloads constructor(
         return true
     }
 
+    /** Keyframe diamond under (x, y): the clip and its clip-local key time. */
+    private fun keyframeAt(x: Float, y: Float): Pair<Clip, Long>? {
+        if (selectMode || x < headerWidth || y < rulerH) return null
+        val row = rowIndexAt(y) ?: return null
+        if (layers[row].locked) return null
+        for (clip in layers[row].clips) {
+            clipRect(row, clip, rect)
+            if (abs(y - (rect.bottom - dp(8f))) > dp(16f)) continue
+            val hit = keyframeTimes(clip).minByOrNull { abs(xOf(clip.startUs + it) - x) } ?: continue
+            if (abs(xOf(clip.startUs + hit) - x) <= dp(16f)) return clip to hit
+        }
+        return null
+    }
+
+    private fun tryStartKeyframe(x: Float, y: Float): Boolean {
+        val (clip, t) = keyframeAt(x, y) ?: return false
+        mode = Mode.KEYFRAME
+        dragClipId = clip.id
+        kfLocalUs = t
+        kfOriginUs = t
+        kfDownX = x
+        kfMoved = false
+        dragOriginalStartUs = clip.startUs
+        dragGrabOffsetUs = timeAt(x) - (clip.startUs + t)
+        snapPoints = TimelineEditor.snapPoints(project!!, null, positionUs)
+        return true
+    }
+
     // endregion
 
     private fun drawHandles(c: Canvas, r: RectF) {
@@ -1169,6 +1208,7 @@ class TimelineView @JvmOverloads constructor(
                 lastTouchX = e.x
                 lastTouchY = e.y
                 if (tryStartBookmark(e.x, e.y)) return true
+                if (tryStartKeyframe(e.x, e.y)) return true
                 if (tryStartTrim(e.x, e.y)) return true
             }
         }
@@ -1358,6 +1398,12 @@ class TimelineView @JvmOverloads constructor(
                     setInteraction(true)
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 }
+                if (mode == Mode.KEYFRAME && !kfMoved) {
+                    if (abs(e.x - kfDownX) < touchSlop) return
+                    kfMoved = true
+                    setInteraction(true)
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
                 lastTouchX = e.x
                 lastTouchY = e.y
                 updateDrag()
@@ -1419,6 +1465,17 @@ class TimelineView @JvmOverloads constructor(
                 dragEdgeUs = snapped
                 listener?.onBookmarkMoved(bid, snapped, final = false)
             }
+            Mode.KEYFRAME -> {
+                val cid = dragClipId ?: return
+                if (!kfMoved) return
+                val raw = timeAt(lastTouchX) - dragGrabOffsetUs
+                val snapped = TimelineEditor.snap(raw, snapPoints, tol)
+                updateSnapLine(if (snapped != raw) snapped else null)
+                val to = (snapped - dragOriginalStartUs).coerceAtLeast(0)
+                if (to != kfLocalUs && listener?.onKeyframesMoved(cid, kfOriginUs, to, kfLocalUs, final = false) == true) {
+                    kfLocalUs = to
+                }
+            }
             Mode.NONE -> Unit
         }
     }
@@ -1448,9 +1505,17 @@ class TimelineView @JvmOverloads constructor(
                     listener?.onBookmarkTap(bid)
                 }
             }
+            Mode.KEYFRAME -> if (id != null && commit) {
+                if (kfMoved) {
+                    listener?.onKeyframesMoved(id, kfOriginUs, kfLocalUs, kfLocalUs, final = true)
+                } else {
+                    listener?.onKeyframeTap(id, dragOriginalStartUs + kfLocalUs)
+                }
+            }
             Mode.NONE -> Unit
         }
         mode = Mode.NONE
+        kfMoved = false
         dragClipId = null
         dragBookmarkId = null
         bookmarkMoved = false

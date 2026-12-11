@@ -374,6 +374,24 @@ object EffectStack {
 
     fun keyframeTimes(stack: List<Effect>): List<Long> = stack.flatMap { it.keyframeTimes() }
 
+    /**
+     * The keyframe time where the stack is furthest from its resting values (each animated
+     * setting's distance from its default, as a share of its range), so a still picture of the
+     * stack shows it at its strongest. 0 when nothing is animated.
+     */
+    fun liveliestTime(stack: List<Effect>): Long {
+        val times = keyframeTimes(stack).distinct()
+        if (times.isEmpty()) return 0
+        return times.maxBy { t ->
+            stack.filter { it.enabled }.sumOf { e ->
+                e.type.params.filter { e.isAnimated(it.key) }.sumOf { spec ->
+                    val range = (spec.max - spec.min).takeIf { it > 0f } ?: 1f
+                    (kotlin.math.abs(e.valueAt(spec.key, t) - spec.default) / range).toDouble()
+                }
+            }
+        }
+    }
+
     /** Moves an effect [delta] places (negative = earlier), clamped to the stack bounds. */
     fun move(stack: List<Effect>, id: String, delta: Int): List<Effect> {
         val from = stack.indexOfFirst { it.id == id }

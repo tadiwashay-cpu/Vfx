@@ -300,11 +300,8 @@ class PropertiesPanel(
                             },
                         )
                     }
-                    hint.text = if (candidates.isEmpty()) {
-                        "Add a null from the bar, then pick it here to move this clip with it."
-                    } else {
-                        "Parented clips move, scale and rotate with their null."
-                    }
+                    hint.text = if (candidates.isEmpty()) "No nulls yet" else ""
+                    hint.visibility = if (candidates.isEmpty()) View.VISIBLE else View.GONE
                 }
             }
         }
@@ -416,11 +413,15 @@ class PropertiesPanel(
                 setOnClickListener { onRenameClip(clip.id) }
             }.withMargins(top = dp(8)),
         )
-        content.addView(
-            context.bodyText(
-                "A null is invisible. Select a video or text, set its Parent to this null, then move, scale, rotate or keyframe the null to carry them along.",
-            ).withMargins(top = dp(8)),
-        )
+        val link = MaterialButton(context).apply {
+            text = "Link clips"
+            setIconResource(UiR.drawable.ic_select)
+            setOnClickListener { vm.startLinking(clip.id) }
+        }.withMargins(top = dp(8)) as MaterialButton
+        content.addView(link)
+        updaters += { s, _, _ ->
+            link.text = if (s.linkParentId == clip.id) "Done linking" else "Link clips"
+        }
         transformSection(clip.id, showOpacity = false)
         parentSection(clip.id)
     }

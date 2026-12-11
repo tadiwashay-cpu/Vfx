@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.vvfx.core.model.parentIdOrNull
+import com.vvfx.core.model.moveKeyframes
 import com.vvfx.core.model.AnimatableProperty
 import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.ClipProperties
@@ -104,6 +106,8 @@ data class EditorState(
     val selectMode: Boolean = false,
     val pickedClipIds: Set<String> = emptySet(),
     val pickedLayerIds: Set<String> = emptySet(),
+    /** Link mode: taps on clips attach them to (or detach them from) this null. Uses select mode's picks. */
+    val linkParentId: String? = null,
     /** The open bottom-half panel, or null when the tool bar is showing. */
     val panel: PanelKind? = null,
     val canUndo: Boolean = false,
@@ -373,21 +377,67 @@ class EditorViewModel @Inject constructor(
 
     fun exitSelectMode() {
         if (!_state.value.selectMode) return
-        _state.update { it.copy(selectMode = false, pickedClipIds = emptySet(), pickedLayerIds = emptySet()) }
+        _state.update { it.copy(selectMode = false, pickedClipIds = emptySet(), pickedLayerIds = emptySet(), linkParentId = null) }
     }
 
-    fun togglePickedClip(clipId: String) = _state.update { st ->
-        st.copy(pickedClipIds = if (clipId in st.pickedClipIds) st.pickedClipIds - clipId else st.pickedClipIds + clipId)
+    /** Starts link mode for [nullId]: the clips that follow it show as picked; taps add or remove them. */
+    fun startLinking(nullId: String) {
+        val p = project ?: return
+        val n = p.clip(nullId) as? NullClip ?: return
+        if (_state.value.linkParentId == nullId) {
+            exitSelectMode()
+            return
+        }
+        _state.update {
+            it.copy(
+                selectMode = true,
+                linkParentId = nullId,
+                pickedClipIds = Parenting.children(p, nullId).map { c -> c.id }.toSet(),
+                pickedLayerIds = emptySet(),
+                graphLayerId = null,
+            )
+        }
+        _messages.tryEmit("Tap clips to link them to ${n.displayName}")
     }
 
-    fun togglePickedLayer(layerId: String) = _state.update { st ->
+    fun togglePickedClip(clipId: String) {
+        val link = _state.value.linkParentId
+        if (link != null) {
+            toggleLink(link, clipId)
+            return
+        }
+        _state.update { st ->
+            st.copy(pickedClipIds = if (clipId in st.pickedClipIds) st.pickedClipIds - clipId else st.pickedClipIds + clipId)
+        }
+    }
+
+    private fun toggleLink(nullId: String, clipId: String) {
+        val p = project ?: return
+        val clip = p.clip(clipId) ?: return
+        if (clipId == nullId) return
+        when {
+            clip.parentIdOrNull == nullId -> setParent(clipId, null)
+            Parenting.canParent(p, clipId, nullId) -> setParent(clipId, nullId)
+            else -> {
+                _messages.tryEmit("That would link the null to itself")
+                return
+            }
+        }
+        val after = project ?: return
+        _state.update { it.copy(pickedClipIds = Parenting.children(after, nullId).map { c -> c.id }.toSet()) }
+    }
+
+    fun togglePickedLayer(layerId: String) {
+        if (_state.value.linkParentId != null) return
+        _state.update { st ->
         st.copy(pickedLayerIds = if (layerId in st.pickedLayerIds) st.pickedLayerIds - layerId else st.pickedLayerIds + layerId)
+        }
     }
 
     /** What Precompose would take: the picks in select mode, else the selected clip. */
     fun precomposeTargets(): Pair<Set<String>, Set<String>> {
         val st = _state.value
-        return if (st.selectMode) st.pickedClipIds to st.pickedLayerIds else setOfNotNull(st.selectedClipId) to emptySet()
+        return if (st.selectMode && st.linkParentId == null) st.pickedClipIds to st.pickedLayerIds else setOfNotNull(st.selectedClipId) to emptySet()
     }
 
     fun canLeaveAttributes(clipIds: Set<String>, layerIds: Set<String>): Boolean =
@@ -592,12 +642,42 @@ class EditorViewModel @Inject constructor(
 
     val presetLog: PresetLog by lazy { PresetLog(context) }
 
-    /** Reads an After Effects .ffx preset. */
-    suspend fun readPreset(uri: Uri): Result<FfxPreset> = runCatching {
+    private val presetLibrary by lazy { PresetLibrary(context) }
+    private val _savedPresets = MutableStateFlow<List<SavedPreset>>(emptyList())
+    /** Presets the user imported, newest first. */
+    val savedPresets: StateFlow<List<SavedPreset>> = _savedPresets
+
+    fun loadSavedPresets() {
+        viewModelScope.launch { _savedPresets.value = withContext(Dispatchers.IO) { presetLibrary.list() } }
+    }
+
+    /** Reads an After Effects .ffx preset and keeps it in the library under [name]. */
+    suspend fun readPreset(uri: Uri, name: String): Result<FfxPreset> = runCatching {
         val bytes = withContext(Dispatchers.IO) {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Couldn't open the file")
         }
-        Ffx.read(bytes)
+        val preset = Ffx.read(bytes)
+        withContext(Dispatchers.IO) { presetLibrary.add(name, bytes) }
+        loadSavedPresets()
+        preset
+    }
+
+    suspend fun readSavedPreset(id: String): Result<FfxPreset> = runCatching {
+        Ffx.read(withContext(Dispatchers.IO) { presetLibrary.bytes(id) })
+    }
+
+    fun renameSavedPreset(id: String, name: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { presetLibrary.rename(id, name) }
+            loadSavedPresets()
+        }
+    }
+
+    fun deleteSavedPreset(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { presetLibrary.delete(id) }
+            loadSavedPresets()
+        }
     }
 
     /**
@@ -1105,6 +1185,21 @@ class EditorViewModel @Inject constructor(
 
     fun updateBookmark(id: String, name: String, color: Int) =
         edit { p -> TimelineEditor.updateBookmark(p, id) { it.copy(name = name.trim(), color = color) } }
+
+    /**
+     * Drags every keyframe that sat at clip-local [fromUs] (before the drag) on [clipId] to [toUs].
+     * When something is in the way they stay at [lastUs] and this returns false.
+     */
+    fun moveKeyframes(clipId: String, fromUs: Long, toUs: Long, lastUs: Long, final: Boolean): Boolean {
+        var ok = true
+        editClip(clipId, final) { c ->
+            c.moveKeyframes(fromUs, toUs) ?: run {
+                ok = false
+                c.moveKeyframes(fromUs, lastUs) ?: c
+            }
+        }
+        return ok
+    }
 
     fun moveBookmark(id: String, timeUs: Long, final: Boolean) =
         edit(final) { p -> TimelineEditor.moveBookmark(p, id, timeUs) }

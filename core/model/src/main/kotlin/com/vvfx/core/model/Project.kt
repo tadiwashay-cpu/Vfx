@@ -161,10 +161,14 @@ data class Project(
     }
 
     companion object {
-        fun create(name: String, canvas: Canvas, now: Long): Project = Project(
+        const val MIN_FPS = 1
+        const val MAX_FPS = 120
+
+        fun create(name: String, canvas: Canvas, now: Long, fps: Int = 30): Project = Project(
             id = Ids.new(),
             name = name,
             canvas = canvas,
+            fps = fps.coerceIn(MIN_FPS, MAX_FPS),
             layers = listOf(
                 Layer(Ids.new(), "Main", LayerType.VIDEO, isMain = true),
             ),

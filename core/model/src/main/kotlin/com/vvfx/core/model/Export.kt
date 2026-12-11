@@ -15,6 +15,13 @@ data class ExportPreset(
 ) {
     val bitrateBps: Int get() = (bitrateMbps * 1_000_000).toInt()
 
+    /** This preset at [projectFps], with the bitrate scaled so fast frame rates keep their detail. */
+    fun forFps(projectFps: Int): ExportPreset {
+        val f = projectFps.coerceIn(Project.MIN_FPS, Project.MAX_FPS)
+        val scale = Math.pow(f / fps.toDouble(), 0.75).toFloat().coerceAtLeast(0.5f)
+        return copy(fps = f, bitrateMbps = bitrateMbps * scale)
+    }
+
     fun outputSize(canvas: Canvas): Pair<Int, Int> = canvas.sizeForShortSide(shortSide)
 
     /** Rough output size for the UI. */

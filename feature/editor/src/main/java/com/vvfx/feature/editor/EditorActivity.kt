@@ -160,7 +160,7 @@ class EditorActivity : AppCompatActivity() {
         uri ?: return@registerForActivityResult
         val name = displayName(uri, "Preset")
         lifecycleScope.launch {
-            vm.readPreset(uri)
+            vm.readPreset(uri, name)
                 .onSuccess { showPresetDialog(it, name) }
                 .onFailure { message("$name isn't an After Effects preset (.ffx): ${it.message}") }
         }
@@ -181,6 +181,7 @@ class EditorActivity : AppCompatActivity() {
         setupTopBar()
         setupTransport()
         setupPanels()
+        vm.loadSavedPresets()
         setupTools()
         setupTimeline()
         setupPreview()
@@ -204,6 +205,7 @@ class EditorActivity : AppCompatActivity() {
                     }
                 }
                 launch { vm.messages.collect(::message) }
+                launch { vm.savedPresets.collect { (panels[PanelKind.EFFECTS] as? EffectsPanel)?.setSavedPresets(it) } }
                 launch {
                     vm.player.error.collect { e ->
                         if (e != null) {
@@ -302,6 +304,14 @@ class EditorActivity : AppCompatActivity() {
             vm.pause()
             vm.seekTo(vm.project?.durationUs ?: 0)
         }
+        findViewById<ImageButton>(R.id.previewSizeButton).let { b ->
+            b.setOnClickListener {
+                bigPreview = !bigPreview
+                b.setImageResource(if (bigPreview) UiR.drawable.ic_collapse else UiR.drawable.ic_expand)
+                b.contentDescription = if (bigPreview) "Smaller preview" else "Bigger preview"
+                animatePreviewSize()
+            }
+        }
     }
 
     private fun setupPanels() {
@@ -319,6 +329,14 @@ class EditorActivity : AppCompatActivity() {
                 vm,
                 onImportPreset = { pickPreset.launch(arrayOf("*/*")) },
                 onShowPresetLog = ::showPresetLog,
+                onOpenSavedPreset = { saved ->
+                    lifecycleScope.launch {
+                        vm.readSavedPreset(saved.id)
+                            .onSuccess { showPresetDialog(it, saved.name) }
+                            .onFailure { message("Couldn't open ${saved.name}") }
+                    }
+                },
+                onSavedPresetMenu = ::showSavedPresetMenu,
             ),
             PanelKind.COLOR to ColorPanel(this, vm) { clipId ->
                 lutTarget = clipId
@@ -444,6 +462,11 @@ class EditorActivity : AppCompatActivity() {
                 vm.seekTo(timelineUs)
             }
 
+            override fun onKeyframesMoved(clipId: String, fromUs: Long, toUs: Long, lastUs: Long, final: Boolean): Boolean {
+                vm.pause()
+                return vm.moveKeyframes(clipId, fromUs, toUs, lastUs, final)
+            }
+
             override fun onAddMedia() = launchMediaPicker()
 
             override fun onBookmarkTap(bookmarkId: String) {
@@ -507,14 +530,34 @@ class EditorActivity : AppCompatActivity() {
         // Taller than the default when the phone's text size is large, so labels never clip.
         val toolFull = maxOf(resources.getDimensionPixelSize(UiR.dimen.vvfx_tool_bar_height), ToolButton.naturalHeight(this))
         val panelOpen = panelOpenHeight()
-        val previewClosed = (h * PREVIEW_FRACTION).roundToInt()
         val bar = if (compBar.visibility == View.VISIBLE) dp(COMP_BAR_DP) else 0
-        val previewOpen = (h - topBar.height - bar - panelOpen - dp(MIN_TIMELINE_DP)).coerceIn(dp(MIN_PREVIEW_DP), previewClosed)
+        // Big preview leaves just enough timeline to scrub; normal leaves half the screen to it.
+        val bigClosed = h - topBar.height - bar - toolFull - dp(BIG_PREVIEW_TIMELINE_DP)
+        val previewClosed = lerp((h * PREVIEW_FRACTION).roundToInt(), bigClosed, bigFraction)
+        val minTimeline = lerp(dp(MIN_TIMELINE_DP), dp(BIG_PREVIEW_TIMELINE_DP), bigFraction)
+        val previewOpen = (h - topBar.height - bar - panelOpen - minTimeline).coerceIn(dp(MIN_PREVIEW_DP), previewClosed)
         previewZone.setHeight(lerp(previewClosed, previewOpen, t))
         panelSheet.setHeight((panelOpen * t).roundToInt())
         toolBar.setHeight((toolFull * (1f - t)).roundToInt())
         panelSheet.visibility = if (t > 0f) View.VISIBLE else View.GONE
         toolBar.visibility = if (t < 1f) View.VISIBLE else View.GONE
+    }
+
+    private var bigPreview = false
+    private var bigFraction = 0f
+    private var sizeAnimator: ValueAnimator? = null
+
+    private fun animatePreviewSize() {
+        sizeAnimator?.cancel()
+        sizeAnimator = ValueAnimator.ofFloat(bigFraction, if (bigPreview) 1f else 0f).apply {
+            duration = PANEL_ANIM_MS
+            interpolator = VvfxEase
+            addUpdateListener {
+                bigFraction = it.animatedValue as Float
+                applyLayout()
+            }
+            start()
+        }
     }
 
     private fun animateTo(target: Float) {
@@ -949,6 +992,33 @@ class EditorActivity : AppCompatActivity() {
      * where it goes (the clip, an adjustment layer over it, or one at the playhead) and whether it
      * keeps its own timing or stretches to fit.
      */
+    private fun showSavedPresetMenu(saved: SavedPreset, anchor: View) {
+        android.widget.PopupMenu(this, anchor).apply {
+            menu.add(0, 0, 0, "Rename")
+            menu.add(0, 1, 1, "Delete")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    0 -> {
+                        val (view, edit) = textField(saved.name, "Name", multiLine = false)
+                        MaterialAlertDialogBuilder(this@EditorActivity)
+                            .setTitle("Rename preset")
+                            .setView(view)
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Rename") { _, _ -> vm.renameSavedPreset(saved.id, edit.text?.toString().orEmpty()) }
+                            .show()
+                            .also { edit.requestFocus() }
+                    }
+                    1 -> MaterialAlertDialogBuilder(this@EditorActivity)
+                        .setTitle("Delete \"${saved.name}\"?")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ -> vm.deleteSavedPreset(saved.id) }
+                        .show()
+                }
+                true
+            }
+        }.show()
+    }
+
     private fun showPresetDialog(preset: FfxPreset, name: String) {
         vm.pause()
         val conv = PresetImport.convert(preset)
@@ -1102,11 +1172,13 @@ class EditorActivity : AppCompatActivity() {
     companion object {
         private const val MAX_IMPORT = 20
         /** Preview share of the screen while the tool bar shows. */
-        private const val PREVIEW_FRACTION = 0.40f
-        /** An open panel takes the bottom half. */
-        private const val PANEL_FRACTION = 0.5f
-        private const val MIN_TIMELINE_DP = 120
-        private const val MIN_PREVIEW_DP = 150
+        private const val PREVIEW_FRACTION = 0.48f
+        /** An open panel takes a little under half, so the preview stays readable. */
+        private const val PANEL_FRACTION = 0.42f
+        private const val MIN_TIMELINE_DP = 96
+        private const val MIN_PREVIEW_DP = 200
+        /** Timeline left visible under a big preview: about two layer rows. */
+        private const val BIG_PREVIEW_TIMELINE_DP = 104
         private const val COMP_BAR_DP = 36
         private const val CLOSE_THRESHOLD = 0.65f
         private const val PANEL_ANIM_MS = 260L

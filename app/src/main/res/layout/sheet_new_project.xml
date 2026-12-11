@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
@@ -59,6 +60,47 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="@dimen/vvfx_space_xs"
         android:textAppearance="@style/TextAppearance.Vvfx.Mono" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vvfx_space_l"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/frame_rate"
+            android:textAppearance="@style/TextAppearance.Vvfx.Label" />
+
+        <TextView
+            android:id="@+id/fpsValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textAppearance="@style/TextAppearance.Vvfx.Mono"
+            android:textColor="@color/vvfx_text_primary" />
+    </LinearLayout>
+
+    <com.google.android.material.chip.ChipGroup
+        android:id="@+id/fpsChips"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/vvfx_space_xs"
+        app:chipSpacingHorizontal="@dimen/vvfx_space_xs"
+        app:singleLine="true"
+        app:singleSelection="true" />
+
+    <com.google.android.material.slider.Slider
+        android:id="@+id/fpsSlider"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:contentDescription="@string/frame_rate"
+        android:stepSize="1"
+        android:valueFrom="1"
+        android:valueTo="120"
+        android:value="30" />
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/createButton"

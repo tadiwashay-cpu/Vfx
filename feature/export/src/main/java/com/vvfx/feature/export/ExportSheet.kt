@@ -39,7 +39,8 @@ class ExportSheet(
         fun onCancelExport()
     }
 
-    private val presets = ExportPreset.all
+    // Frame rate comes from the project (as a composition's does), so 1080p60 is just 1080p.
+    private val presets = ExportPreset.all.filter { it != ExportPreset.FHD_1080_60 }
     private var presetIndex = presets.indexOf(ExportPreset.FHD_1080).coerceAtLeast(0)
     private var codec = VideoCodec.H264
     private var savedUri: Uri? = null
@@ -92,7 +93,7 @@ class ExportSheet(
         findViewById<MaterialButton>(R.id.openButton)!!.setOnClickListener { open() }
     }
 
-    private fun currentPreset(): ExportPreset = presets[presetIndex].copy(codec = codec)
+    private fun currentPreset(): ExportPreset = presets[presetIndex].forFps(project.fps).copy(codec = codec)
 
     private fun refreshCodecs() {
         val (w, h) = presets[presetIndex].outputSize(project.canvas)

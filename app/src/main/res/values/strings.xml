@@ -8,4 +8,5 @@
     <string name="project_name">Project name</string>
     <string name="aspect_ratio">Frame</string>
     <string name="create_project">Create and open</string>
+    <string name="frame_rate">Frame rate</string>
 </resources>

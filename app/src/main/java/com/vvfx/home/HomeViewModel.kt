@@ -31,9 +31,9 @@ class HomeViewModel @Inject constructor(
     /** Emits the id of a project to open in the editor (one-shot). */
     val open = openEvents.receiveAsFlow()
 
-    fun create(name: String, canvas: Canvas) {
+    fun create(name: String, canvas: Canvas, fps: Int) {
         viewModelScope.launch {
-            val project = Project.create(name.trim().ifBlank { defaultName() }, canvas, System.currentTimeMillis())
+            val project = Project.create(name.trim().ifBlank { defaultName() }, canvas, System.currentTimeMillis(), fps)
             repository.save(project)
             openEvents.send(project.id)
         }

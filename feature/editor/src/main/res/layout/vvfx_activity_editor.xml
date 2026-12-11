@@ -89,7 +89,7 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="@dimen/vvfx_space_l"
-            android:paddingEnd="@dimen/vvfx_space_l">
+            android:paddingEnd="@dimen/vvfx_space_xs">
 
             <TextView
                 android:id="@+id/timecode"
@@ -131,6 +131,12 @@
                 android:text="00:00:00"
                 android:textColor="@color/vvfx_text_secondary"
                 android:textSize="12sp" />
+
+            <ImageButton
+                android:id="@+id/previewSizeButton"
+                style="@style/Widget.Vvfx.IconButton"
+                android:contentDescription="Bigger preview"
+                android:src="@drawable/ic_expand" />
         </LinearLayout>
     </LinearLayout>
 
