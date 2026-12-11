@@ -19,6 +19,8 @@ data class BlendSource(
     /** Source media time to show; usually between two frames. */
     val sourceUs: Long,
     val mode: FrameBlend,
+    /** Set when a v_Retime speed curve picks the source time: the renderer must always draw this frame itself. */
+    val retimed: Boolean = false,
 )
 
 /** A video on an overlay layer, resolved for one frame. Drawn over the main video in layer order. */
@@ -91,7 +93,7 @@ data class FrameRecipe(
 ) {
     /** Whether any clip in this frame, or in a composition it shows, is blended from neighbouring source frames. */
     val hasFrameBlend: Boolean
-        get() = (mainBlend != null && mainBlend.mode != FrameBlend.OFF) ||
+        get() = (mainBlend != null && (mainBlend.mode != FrameBlend.OFF || mainBlend.retimed)) ||
             mainComp?.hasFrameBlend == true ||
             overlays.any { it.frameBlend != FrameBlend.OFF || it.comp?.hasFrameBlend == true }
 
@@ -104,7 +106,7 @@ data class FrameRecipe(
             this
         } else {
             copy(
-                mainBlend = if (nested) mainBlend?.copy(mode = FrameBlend.OFF) else null,
+                mainBlend = if (nested || mainBlend?.retimed == true) mainBlend?.copy(mode = FrameBlend.OFF) else null,
                 mainComp = mainComp?.withoutFrameBlend(),
                 overlays = overlays.map { o ->
                     if (o.frameBlend == FrameBlend.OFF && o.comp?.hasFrameBlend != true) o else o.copy(frameBlend = FrameBlend.OFF, comp = o.comp?.withoutFrameBlend())
@@ -140,6 +142,14 @@ data class FrameRecipe(
 }
 
 object FrameRecipes {
+    /** Source time of [clip] at clip-local [localUs] under its v_Retime speed curve, or null without one. */
+    fun retimedSource(clip: MediaClip, localUs: Long): Long? {
+        val effect = Retime.effectOf(clip) ?: return null
+        val frameUs = 33_333L
+        val last = (clip.sourceDurationUs - frameUs).coerceAtLeast(0)
+        return Retime.sourceTime(effect, localUs, clip.trimInUs, clip.speed).coerceIn(0, last)
+    }
+
     /** Pixel size a composition's frame is described at, for fitting it into a canvas (it fills it). */
     private const val COMP_SHORT_SIDE = 1080
 
@@ -155,6 +165,9 @@ object FrameRecipes {
         val media = clip as? MediaClip
         val compClip = clip as? CompClip
         val local = clip?.let { (timelineUs - it.startUs).coerceIn(0, it.durationUs) } ?: 0L
+        val fps = project.fps.toDouble()
+        val aspect = project.canvas.sizeForShortSide(COMP_SHORT_SIDE).let { (w, h) -> w.toFloat() / h }
+        fun fx(stack: List<Effect>, localUs: Long) = EffectStack.resolveForFrame(stack, localUs, fps, aspect)
         val hiddenMain = project.mainLayer.hidden
         val (compW, compH) = project.canvas.sizeForShortSide(COMP_SHORT_SIDE)
         fun compFrame(c: CompClip, atUs: Long): FrameRecipe? {
@@ -165,7 +178,7 @@ object FrameRecipes {
         val adjustments = project.layers
             .filter { it.type == LayerType.EFFECT && !it.hidden }
             .mapNotNull { l -> (l.clipAt(timelineUs) as? EffectClip) }
-            .map { AdjustmentDraw(it.grade, EffectStack.resolve(it.effects, it.localTime(timelineUs))) }
+            .map { AdjustmentDraw(it.grade, fx(it.effects, it.localTime(timelineUs))) }
             .filter { !it.grade.isIdentity || it.effects.isNotEmpty() }
         // Layers are listed top-first in the project, so overlays and text are drawn bottom-up.
         val overlays = project.layers.asReversed()
@@ -178,16 +191,16 @@ object FrameRecipes {
                     is MediaClip -> OverlayDraw(
                         clipId = prefix + c.id,
                         uri = c.uri,
-                        sourceUs = c.sourceTime(timelineUs),
+                        sourceUs = retimedSource(c, cl) ?: c.sourceTime(timelineUs),
                         width = c.width,
                         height = c.height,
                         transform = Parenting.world(project, c, timelineUs),
                         fade = fadeGain(cl, c.durationUs, c.fadeInUs, c.fadeOutUs),
                         blend = c.blendMode,
                         grade = c.grade,
-                        effects = EffectStack.resolve(c.effects, cl),
+                        effects = fx(c.effects, cl),
                         motionSamples = samples,
-                        frameBlend = if (c.isRetimed) l.frameBlend else FrameBlend.OFF,
+                        frameBlend = Retime.effectOf(c)?.let(Retime::blendOf) ?: if (c.isRetimed) l.frameBlend else FrameBlend.OFF,
                     )
                     is CompClip -> compFrame(c, timelineUs)?.let { frame ->
                         OverlayDraw(
@@ -200,7 +213,7 @@ object FrameRecipes {
                             fade = fadeGain(cl, c.durationUs, c.fadeInUs, c.fadeOutUs),
                             blend = c.blendMode,
                             grade = c.grade,
-                            effects = EffectStack.resolve(c.effects, cl),
+                            effects = fx(c.effects, cl),
                             motionSamples = samples,
                             comp = frame,
                         )
@@ -235,14 +248,21 @@ object FrameRecipes {
                 else -> fadeGain(local, clip.durationUs, fades.first, fades.second)
             },
             grade = clip?.gradeOrNull ?: ColorGrade.IDENTITY,
-            effects = clip?.effectsOrNull?.let { EffectStack.resolve(it, local) } ?: emptyList(),
+            effects = clip?.effectsOrNull?.let { fx(it, local) } ?: emptyList(),
             overlays = overlays,
             adjustments = adjustments,
             texts = texts,
             canvas = project.canvas,
-            mainBlend = media?.takeIf { nested || (it.isRetimed && project.mainLayer.frameBlend != FrameBlend.OFF) }?.let {
-                val mode = if (it.isRetimed) project.mainLayer.frameBlend else FrameBlend.OFF
-                BlendSource(prefix + it.id, it.uri, it.sourceTime(it.startUs + local), mode)
+            mainBlend = media?.let { m ->
+                val retime = Retime.effectOf(m)
+                when {
+                    retime != null -> BlendSource(prefix + m.id, m.uri, retimedSource(m, local)!!, Retime.blendOf(retime), retimed = true)
+                    nested || (m.isRetimed && project.mainLayer.frameBlend != FrameBlend.OFF) -> {
+                        val mode = if (m.isRetimed) project.mainLayer.frameBlend else FrameBlend.OFF
+                        BlendSource(prefix + m.id, m.uri, m.sourceTime(m.startUs + local), mode)
+                    }
+                    else -> null
+                }
             },
             mainComp = compClip?.let { compFrame(it, it.startUs + local) },
             nested = nested,

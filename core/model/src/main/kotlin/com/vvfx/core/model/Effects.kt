@@ -63,6 +63,179 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
             ParamSpec("radius", "Radius", 1f, 30f, 10f),
         ),
     ),
+
+    // region After Effects built-ins (what .ffx presets use) ------------------------------------------
+
+    BRIGHTNESS_CONTRAST(
+        "Brightness & Contrast",
+        listOf(
+            ParamSpec("brightness", "Brightness", -150f, 150f, 0f),
+            ParamSpec("contrast", "Contrast", -100f, 100f, 0f),
+        ),
+    ),
+    EXPOSURE(
+        "Exposure",
+        listOf(
+            ParamSpec("exposure", "Exposure", -5f, 5f, 0f),
+            ParamSpec("offset", "Offset", -0.5f, 0.5f, 0f),
+            ParamSpec("gamma", "Gamma correction", 0.1f, 4f, 1f),
+        ),
+    ),
+    UNSHARP(
+        "Unsharp Mask",
+        listOf(
+            ParamSpec("amount", "Amount", 0f, 500f, 50f),
+            ParamSpec("radius", "Radius", 0.1f, 250f, 1f),
+            ParamSpec("threshold", "Threshold", 0f, 255f, 0f),
+        ),
+    ),
+
+    // endregion
+
+    // region v_ effects: VVFX's own versions of the desktop plugin effects ------------------------------
+    // Pixel sizes are at a 1080-pixel short side and scale with the output.
+
+    V_SHAKE(
+        "v_Shake",
+        listOf(
+            ParamSpec("amplitude", "Amplitude", 0f, 5f, 1f),
+            ParamSpec("frequency", "Frequency", 0.1f, 30f, 2f),
+            ParamSpec("style", "Style", 0f, 2f, 0f, steps = 3),
+            ParamSpec("stillness", "Stillness", 0f, 1f, 0.5f),
+            ParamSpec("twitchFreq", "Twitch frequency", 0.1f, 30f, 2f),
+            ParamSpec("drift", "Drift", 0f, 1f, 0.3f),
+            ParamSpec("xRandAmp", "X random amp", 0f, 400f, 50f),
+            ParamSpec("xRandFreq", "X random freq", 0f, 4f, 1f),
+            ParamSpec("xWaveAmp", "X wave amp", 0f, 400f, 0f),
+            ParamSpec("xWaveFreq", "X wave freq", 0f, 4f, 0.5f),
+            ParamSpec("xPhase", "X phase", -4f, 4f, 0f),
+            ParamSpec("yRandAmp", "Y random amp", 0f, 400f, 50f),
+            ParamSpec("yRandFreq", "Y random freq", 0f, 4f, 1f),
+            ParamSpec("yWaveAmp", "Y wave amp", 0f, 400f, 0f),
+            ParamSpec("yWaveFreq", "Y wave freq", 0f, 4f, 0.5f),
+            ParamSpec("yPhase", "Y phase", -4f, 4f, 0f),
+            ParamSpec("zDist", "Z distance", 0.1f, 5f, 1f),
+            ParamSpec("zRandAmp", "Z random amp", 0f, 2f, 0f),
+            ParamSpec("zRandFreq", "Z random freq", 0f, 4f, 1f),
+            ParamSpec("zWaveAmp", "Z wave amp", 0f, 2f, 0f),
+            ParamSpec("zWaveFreq", "Z wave freq", 0f, 4f, 0.5f),
+            ParamSpec("tiltRandAmp", "Tilt random amp", 0f, 90f, 0f),
+            ParamSpec("tiltRandFreq", "Tilt random freq", 0f, 4f, 1f),
+            ParamSpec("tiltWaveAmp", "Tilt wave amp", 0f, 90f, 0f),
+            ParamSpec("tiltWaveFreq", "Tilt wave freq", 0f, 4f, 0.5f),
+            ParamSpec("redAmp", "Red amplitude", 0f, 4f, 1f),
+            ParamSpec("greenAmp", "Green amplitude", 0f, 4f, 1f),
+            ParamSpec("blueAmp", "Blue amplitude", 0f, 4f, 1f),
+            ParamSpec("motionBlur", "Motion blur", 0f, 1f, 1f, steps = 2),
+            ParamSpec("blurLength", "Blur length", 0f, 4f, 1f),
+            ParamSpec("seed", "Seed", 0f, 1f, 0.12f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+    V_FLICKER(
+        "v_Flicker",
+        listOf(
+            ParamSpec("amplitude", "Amplitude", 0f, 2f, 0.3f),
+            ParamSpec("randAmp", "Random amp", 0f, 2f, 1f),
+            ParamSpec("randFreq", "Random freq", 0f, 60f, 15f),
+            ParamSpec("waveAmp", "Wave amp", 0f, 2f, 0f),
+            ParamSpec("waveFreq", "Wave freq", 0f, 60f, 10f),
+            ParamSpec("redAmp", "Red amp", 0f, 2f, 1f),
+            ParamSpec("greenAmp", "Green amp", 0f, 2f, 1f),
+            ParamSpec("blueAmp", "Blue amp", 0f, 2f, 1f),
+            ParamSpec("brightness", "Brightness", 0f, 4f, 1f),
+            ParamSpec("seed", "Seed", 0f, 1f, 0.12f),
+        ),
+    ),
+    V_TWITCH(
+        "v_Twitch",
+        listOf(
+            ParamSpec("amount", "Amount", 0f, 500f, 100f),
+            ParamSpec("speed", "Speed", 0f, 100f, 50f),
+            ParamSpec("blurOn", "Blur", 0f, 1f, 1f, steps = 2),
+            ParamSpec("colorOn", "Color", 0f, 1f, 0f, steps = 2),
+            ParamSpec("lightOn", "Light", 0f, 1f, 1f, steps = 2),
+            ParamSpec("scaleOn", "Scale", 0f, 1f, 0f, steps = 2),
+            ParamSpec("slideOn", "Slide", 0f, 1f, 1f, steps = 2),
+            ParamSpec("blurAmount", "Blur amount", 0f, 100f, 25f),
+            ParamSpec("colorAmount", "Color amount", 0f, 100f, 50f),
+            ParamSpec("colorHue", "Colorize hue", 0f, 360f, 40f),
+            ParamSpec("lightAmount", "Light amount", 0f, 100f, 20f),
+            ParamSpec("lightMode", "Light", 0f, 2f, 0f, steps = 3),
+            ParamSpec("scaleAmount", "Scale amount", 0f, 500f, 50f),
+            ParamSpec("scaleOriginX", "Scale origin X", 0f, 1f, 0.5f),
+            ParamSpec("scaleOriginY", "Scale origin Y", 0f, 1f, 0.5f),
+            ParamSpec("slideAmount", "Slide amount", 0f, 500f, 75f),
+            ParamSpec("slideDirection", "Slide direction", -360f, 360f, 0f),
+            ParamSpec("seed", "Seed", 0f, 100f, 0f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+    V_BLUR_MO(
+        "v_BlurMoCurves",
+        listOf(
+            ParamSpec("mode", "Effect", 0f, 1f, 0f, steps = 2),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+            ParamSpec("zDist", "Z distance", 0.1f, 5f, 1f),
+            ParamSpec("rotate", "Rotate", -360f, 360f, 0f),
+            ParamSpec("shiftX", "Shift X", -2000f, 2000f, 0f),
+            ParamSpec("shiftY", "Shift Y", -2000f, 2000f, 0f),
+            ParamSpec("shutter", "Shutter duration", 0f, 4f, 1f),
+            ParamSpec("shutterShift", "Shutter shift", -1f, 1f, 0f),
+            ParamSpec("brightness", "Brightness", 0f, 4f, 1f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 0f, steps = 3),
+        ),
+    ),
+    V_LENS_BLUR(
+        "v_LensBlur",
+        listOf(
+            ParamSpec("radius", "Iris scale", 0f, 100f, 10f),
+            ParamSpec("sides", "Iris shape", 0f, 14f, 0f, steps = 15),
+            ParamSpec("rotation", "Iris rotation", -180f, 180f, 0f),
+            ParamSpec("gamma", "Gamma", 1f, 8f, 1f),
+            ParamSpec("boost", "Highlight boost", 0f, 400f, 0f),
+            ParamSpec("threshold", "Highlight threshold", 0f, 100f, 80f),
+            ParamSpec("mix", "Mix with original", 0f, 100f, 0f),
+        ),
+    ),
+    V_FILM_GLOW(
+        "v_FilmGlow",
+        listOf(
+            ParamSpec("intensity", "Glow intensity", 0f, 40f, 5f),
+            ParamSpec("radius", "Glow radius", 0f, 200f, 30f),
+            ParamSpec("threshold", "Glow threshold", 0f, 100f, 50f),
+            ParamSpec("desaturation", "Glow desaturation", 0f, 100f, 0f),
+            ParamSpec("redScale", "Red scale", 0f, 200f, 100f),
+            ParamSpec("greenScale", "Green scale", 0f, 200f, 100f),
+            ParamSpec("blueScale", "Blue scale", 0f, 200f, 100f),
+            ParamSpec("mode", "Apply mode", 0f, 2f, 0f, steps = 3),
+        ),
+    ),
+    V_SHARPEN(
+        "v_Sharpen",
+        listOf(
+            ParamSpec("amount", "Sharpen amp", 0f, 10f, 1f),
+            ParamSpec("edgeThreshold", "Edge threshold", 0f, 1f, 0.1f),
+            ParamSpec("smallSize", "Small detail size", 0.5f, 10f, 2f),
+            ParamSpec("tiny", "Scale tiny details", 0f, 4f, 1f),
+            ParamSpec("small", "Scale small details", 0f, 4f, 1f),
+            ParamSpec("medium", "Scale medium details", 0f, 4f, 1f),
+            ParamSpec("large", "Scale large details", 0f, 4f, 0f),
+            ParamSpec("width", "Sharpen width", 1f, 100f, 20f),
+            ParamSpec("luma", "Sharpen luma", 0f, 1f, 1f),
+            ParamSpec("chroma", "Sharpen chroma", 0f, 1f, 1f),
+        ),
+    ),
+    V_RETIME(
+        "v_Retime",
+        listOf(
+            ParamSpec("speed", "Speed %", 1f, 1000f, 100f),
+            ParamSpec("interp", "Frame interp", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+
+    // endregion
     ;
 
     fun defaultParams(): Map<String, Float> = params.associate { it.key to it.default }
@@ -70,6 +243,26 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
     companion object {
         /** Labels for MIRROR's discrete modes. */
         val mirrorModes = listOf("Left → right", "Right → left", "Top → bottom", "Quad")
+
+        /** Labels for the discrete settings of the v_ and built-in effects, by parameter key. */
+        fun choices(type: EffectType, key: String): List<String>? = when (key) {
+            "mode" -> when (type) {
+                MIRROR -> mirrorModes
+                V_BLUR_MO -> listOf("Transform and blur", "Blur only")
+                V_FILM_GLOW -> listOf("Screen", "Add", "Normal")
+                else -> null
+            }
+            "style" -> listOf("Normal", "Twitchy", "Jumpy")
+            "wrap" -> listOf("None", "Tile", "Reflect")
+            "lightMode" -> listOf("Brighter", "Darker", "Both")
+            "interp" -> listOf("Nearest", "Blend", "Motion")
+            "sides" -> listOf("Circle") + (3..16).map { "$it sides" }
+            "motionBlur", "blurOn", "colorOn", "lightOn", "scaleOn", "slideOn" -> listOf("Off", "On")
+            else -> null
+        }
+
+        /** Effects VVFX made as its own versions of desktop plugin effects (shown with a v_ name). */
+        val vEffects: List<EffectType> get() = entries.filter { it.name.startsWith("V_") }
     }
 }
 
@@ -87,6 +280,8 @@ data class Effect(
     val params: Map<String, Float> = type.defaultParams(),
     val enabled: Boolean = true,
     val keyframes: Map<String, List<Keyframe>> = emptyMap(),
+    /** Set on a frame's resolved copy of a v_ warp effect: the transforms and gains to draw it with. Never saved. */
+    @kotlinx.serialization.Transient val warp: WarpBake? = null,
 ) {
     /** Static value of [key] (the value shown when it is not animated). */
     fun param(key: String): Float =
@@ -124,6 +319,17 @@ object EffectStack {
 
     /** Enabled effects with their parameters evaluated at clip-local time [localUs]. */
     fun resolve(stack: List<Effect>, localUs: Long): List<Effect> = active(stack).map { it.resolvedAt(localUs) }
+
+    /**
+     * What the renderer draws at clip-local [localUs]: enabled effects with values evaluated, v_
+     * warp effects baked for the frame (they need their keyframes across the shutter), and
+     * v_Retime left out (it changes which source frame is shown instead).
+     */
+    fun resolveForFrame(stack: List<Effect>, localUs: Long, fps: Double, aspect: Float): List<Effect> =
+        active(stack).filter { it.type != EffectType.V_RETIME }.map { e ->
+            val r = e.resolvedAt(localUs)
+            if (MotionFx.usesWarp(e.type)) r.copy(warp = MotionFx.bake(e, localUs, fps, aspect)) else r
+        }
 
     fun add(stack: List<Effect>, type: EffectType, id: String): List<Effect> = stack + Effect(id, type)
 
