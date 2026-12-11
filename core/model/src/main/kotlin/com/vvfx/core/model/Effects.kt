@@ -232,6 +232,7 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
         listOf(
             ParamSpec("speed", "Speed %", 1f, 1000f, 100f),
             ParamSpec("interp", "Frame interp", 0f, 2f, 2f, steps = 3),
+            ParamSpec("motionBlur", "Motion blur", 0f, 100f, 0f),
         ),
     ),
 

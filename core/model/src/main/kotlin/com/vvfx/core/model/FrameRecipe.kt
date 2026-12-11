@@ -21,6 +21,10 @@ data class BlendSource(
     val mode: FrameBlend,
     /** Set when a v_Retime speed curve picks the source time: the renderer must always draw this frame itself. */
     val retimed: Boolean = false,
+    /** v_Retime motion blur: shutter as a share of one output frame (0.5 = 180°), drawn along the motion. 0 = none. */
+    val shutter: Float = 0f,
+    /** Source time the clip moves on in one output frame, so the blur matches how fast it plays. */
+    val stepUs: Long = 0,
 )
 
 /** A video on an overlay layer, resolved for one frame. Drawn over the main video in layer order. */
@@ -256,7 +260,15 @@ object FrameRecipes {
             mainBlend = media?.let { m ->
                 val retime = Retime.effectOf(m)
                 when {
-                    retime != null -> BlendSource(prefix + m.id, m.uri, retimedSource(m, local)!!, Retime.blendOf(retime), retimed = true)
+                    retime != null -> {
+                        val src = retimedSource(m, local)!!
+                        val frameUs = (1_000_000.0 / project.fps.coerceAtLeast(1)).toLong()
+                        BlendSource(
+                            prefix + m.id, m.uri, src, Retime.blendOf(retime), retimed = true,
+                            shutter = retime.valueAt("motionBlur", local) / 100f,
+                            stepUs = kotlin.math.abs(retimedSource(m, local + frameUs)!! - src),
+                        )
+                    }
                     nested || (m.isRetimed && project.mainLayer.frameBlend != FrameBlend.OFF) -> {
                         val mode = if (m.isRetimed) project.mainLayer.frameBlend else FrameBlend.OFF
                         BlendSource(prefix + m.id, m.uri, m.sourceTime(m.startUs + local), mode)

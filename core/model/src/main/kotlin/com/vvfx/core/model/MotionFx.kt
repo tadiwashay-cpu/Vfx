@@ -124,55 +124,107 @@ object MotionFx {
 
     // region v_Twitch ---------------------------------------------------------------------------------
 
+    /**
+     * Twitch the way a compositor plug-in does it: on random frames a channel (slide, scale, blur,
+     * colour, light) is hit with a random strength and direction, and the hit dies off over the
+     * next couple of frames. Overlapping hits keep the strongest. Slide and scale are drawn with
+     * motion blur across a half-frame shutter, so jumps streak instead of strobing; colour hits
+     * split the R, G and B channels apart and tint them.
+     */
     private fun twitch(e: Effect, localUs: Long, fps: Double): WarpBake {
-        val t = localUs / 1_000_000.0
+        val rate = fps.coerceIn(1.0, 120.0)
+        // Hits land on a 30 Hz grid at most, so high frame rates don't twitch twice as often.
+        val grid = minOf(rate, 30.0)
+        // Frame times are whole microseconds, so nudge before flooring (33333 us is frame 1 at 30 fps).
+        val t = floor(localUs * rate / 1_000_000.0 + 1e-3) / rate
         val master = e.valueAt("amount", localUs) / 100.0
-        val speed = e.valueAt("speed", localUs).toDouble()
-        val rate = 2.0 + speed * 0.2
-        val seed = e.valueAt("seed", localUs).toDouble() * 97.0
+        val chance = (e.valueAt("speed", localUs) / 100.0).coerceIn(0.0, 1.0) * 0.3
+        val seed = e.valueAt("seed", localUs).toDouble() * 97.0 + 1.0
         fun on(key: String) = e.valueAt(key, localUs) >= 0.5f
-        fun pulse(salt: Double): Double {
-            val x = t * rate + hash(salt, seed) * 0.5
-            val k = floor(x)
-            val p = x - k
-            val strength = hash(k, seed + salt)
-            val active = if (strength > 0.35) (strength - 0.35) / 0.65 else 0.0
-            val sign = if (hash(k, seed + salt + 3.0) > 0.5) 1.0 else -1.0
-            return active * sin(PI * p) * sign
-        }
-        val slide = if (on("slideOn")) master * e.valueAt("slideAmount", localUs) / 100.0 * 90.0 * pulse(1.0) else 0.0
-        val dir = e.valueAt("slideDirection", localUs) * PI / 180.0
-        val scaleK = if (on("scaleOn")) 1.0 + master * e.valueAt("scaleAmount", localUs) / 100.0 * 0.25 * abs(pulse(2.0)) else 1.0
-        val blurPx = if (on("blurOn")) master * e.valueAt("blurAmount", localUs) / 100.0 * 80.0 * abs(pulse(3.0)) else 0.0
-        val lightV = if (on("lightOn")) master * e.valueAt("lightAmount", localUs) / 100.0 * pulse(4.0) else 0.0
-        val colorV = if (on("colorOn")) master * e.valueAt("colorAmount", localUs) / 100.0 * abs(pulse(5.0)) else 0.0
 
+        /** Strongest live hit on channel [salt] at time [at] (seconds): signed, about -1..1, plus its angle. */
+        fun hit(at: Double, salt: Double): Pair<Double, Double> {
+            val g = at * grid
+            val now = floor(g)
+            var best = 0.0
+            var angle = 0.0
+            for (age in 0 until HIT_LIFE) {
+                val j = now - age
+                if (j < 0) break
+                if (hash(j, seed + salt) > chance) continue
+                val strength = 0.5 + 0.5 * hash(j, seed + salt + 1.7)
+                val sign = if (hash(j, seed + salt + 2.3) > 0.5) 1.0 else -1.0
+                val env = kotlin.math.exp(-(g - j) / HIT_DECAY)
+                // Hits end cleanly rather than leaving a faint drift behind.
+                if (env < HIT_CUTOFF) continue
+                val v = strength * sign * (env - HIT_CUTOFF) / (1 - HIT_CUTOFF)
+                if (abs(v) > abs(best)) {
+                    best = v
+                    angle = hash(j, seed + salt + 4.1) * 2 * PI
+                }
+            }
+            return best to angle
+        }
+
+        val shutter = 0.5 / rate
+        val dirSet = e.valueAt("slideDirection", localUs).toDouble()
+        val slideK = if (on("slideOn")) master * e.valueAt("slideAmount", localUs) / 100.0 * 0.09 * WarpBake.REFERENCE else 0.0
+        val scaleK = if (on("scaleOn")) master * e.valueAt("scaleAmount", localUs) / 100.0 * 0.3 else 0.0
+        val blurK = if (on("blurOn")) master * e.valueAt("blurAmount", localUs) / 100.0 * 0.09 * WarpBake.REFERENCE else 0.0
+        val colorK = if (on("colorOn")) master * e.valueAt("colorAmount", localUs) / 100.0 else 0.0
+        val lightK = if (on("lightOn")) master * e.valueAt("lightAmount", localUs) / 100.0 else 0.0
+
+        // Slide: a set direction keeps hits on that axis (either way); 0 lets each hit pick its own.
+        fun slideAt(at: Double): Pair<Double, Double> {
+            if (slideK == 0.0) return 0.0 to 0.0
+            val (v, a) = hit(at, 1.0)
+            val dir = if (dirSet != 0.0) dirSet * PI / 180.0 else a
+            return v * slideK * cos(dir) to v * slideK * sin(dir)
+        }
+        fun scaleAt(at: Double): Double = if (scaleK == 0.0) 1.0 else 1.0 + abs(hit(at, 2.0).first) * scaleK
+
+        val (blurV, blurA) = if (blurK > 0.0) hit(t, 3.0) else 0.0 to 0.0
+        val blurDir = if (dirSet != 0.0) dirSet * PI / 180.0 else blurA
+        val blurLen = abs(blurV) * blurK
+        val (colorV, colorA) = if (colorK > 0.0) hit(t, 5.0) else 0.0 to 0.0
+        val split = abs(colorV) * colorK * 0.04 * WarpBake.REFERENCE
+        val lightV = if (lightK > 0.0) hit(t, 4.0).first else 0.0
+
+        val (sx0, sy0) = slideAt(t - shutter)
+        val (sx1, sy1) = slideAt(t)
+        val sc0 = scaleAt(t - shutter)
+        val sc1 = scaleAt(t)
+        val moving = abs(sx1 - sx0) + abs(sy1 - sy0) > 0.5 || abs(sc1 - sc0) > 0.002 || blurLen > 1.0
+        val n = if (moving) WarpBake.MAX_SAMPLES else 1
         val ox = (e.valueAt("scaleOriginX", localUs) - 0.5f) * WarpBake.REFERENCE
         val oy = (0.5f - e.valueAt("scaleOriginY", localUs)) * WarpBake.REFERENCE
-        val dx = (slide * cos(dir)).toFloat()
-        val dy = (slide * sin(dir)).toFloat()
-        val n = if (blurPx > 1.0) WarpBake.MAX_SAMPLES else 1
         val rows = FloatArray(n * 18)
+        val offs = floatArrayOf(1f, 0f, -1f)
         for (i in 0 until n) {
-            val f = if (n == 1) 0.0 else i / (n - 1.0) - 0.5
-            val bx = (f * blurPx * cos(dir)).toFloat()
-            val by = (f * blurPx * sin(dir)).toFloat()
-            for (c in 0..2) writeInverse(rows, (i * 3 + c) * 6, dx + bx, dy + by, scaleK.toFloat(), 0f, ox, oy)
+            val f = if (n == 1) 1.0 else i / (n - 1.0)
+            val sx = sx0 + (sx1 - sx0) * f
+            val sy = sy0 + (sy1 - sy0) * f
+            val sc = sc0 + (sc1 - sc0) * f
+            val b = (f - 0.5) * blurLen
+            for (c in 0..2) {
+                val cx = sx + b * cos(blurDir) + offs[c] * split * cos(colorA)
+                val cy = sy + b * sin(blurDir) + offs[c] * split * sin(colorA)
+                writeInverse(rows, (i * 3 + c) * 6, cx.toFloat(), cy.toFloat(), sc.toFloat(), 0f, ox, oy)
+            }
         }
-        val mode = e.valueAt("lightMode", localUs).toInt()
-        val light = when (mode) {
-            0 -> 1.0 + abs(lightV) * 2.0
-            1 -> 1.0 - abs(lightV) * 0.9
-            else -> 1.0 + lightV * 1.5
+        val light = when (e.valueAt("lightMode", localUs).toInt()) {
+            0 -> 1.0 + abs(lightV) * lightK * 4.0
+            1 -> 1.0 - abs(lightV) * lightK * 0.95
+            else -> 1.0 + lightV * lightK * 3.0
         }.toFloat().coerceAtLeast(0f)
-        val tint = ColorMath.hsvToRgb(e.valueAt("colorHue", localUs) / 360f, 0.7f, 1f)
+        val tint = ColorMath.hsvToRgb(e.valueAt("colorHue", localUs) / 360f, 0.8f, 1f)
         return WarpBake(
             rows,
             n,
-            rgbSplit = false,
+            rgbSplit = split > 0.25,
             gain = floatArrayOf(light, light, light),
             tint = tint,
-            tintMix = colorV.toFloat().coerceIn(0f, 1f),
+            tintMix = (abs(colorV) * colorK * 0.45).toFloat().coerceIn(0f, 1f),
             wrap = e.valueAt("wrap", localUs).toInt(),
         )
     }
@@ -238,6 +290,11 @@ object MotionFx {
     // endregion
 
     // region Helpers ------------------------------------------------------------------------------------
+
+    /** Grid steps a twitch hit lasts, and how fast it dies off (in grid steps). */
+    private const val HIT_LIFE = 5
+    private const val HIT_DECAY = 0.9
+    private const val HIT_CUTOFF = 0.12
 
     /** Sample times across a shutter of [frames] frames centred on [localUs] (moved by [shift] shutters). */
     private fun shutterTimes(localUs: Long, frames: Double, shift: Double, fps: Double): List<Long> {

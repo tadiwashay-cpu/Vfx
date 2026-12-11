@@ -18,7 +18,8 @@ import androidx.media3.common.util.GlUtil
 internal class FrameBlender(private val highPrecision: Boolean) {
 
     /** What the renderer needs to mix one output frame. [flow] is null for Frame mix. */
-    class Pair(val texA: Int, val texB: Int, val weight: Float, val flow: RenderTarget?)
+    /** [gapUs]: source time between the two frames (0 when they're the same frame). */
+    class Pair(val texA: Int, val texB: Int, val weight: Float, val flow: RenderTarget?, val gapUs: Long = 0)
 
     private class Slot(val target: RenderTarget) {
         var us = -1L
@@ -106,7 +107,7 @@ internal class FrameBlender(private val highPrecision: Boolean) {
         if (b.us <= a.us) return Pair(a.target.textureId, a.target.textureId, 0f, null)
         val weight = ((sourceUs - a.us).toFloat() / (b.us - a.us)).coerceIn(0f, 1f)
         val flow = if (motion && weight > 0f) motionField(st) else null
-        return Pair(a.target.textureId, b.target.textureId, weight, flow)
+        return Pair(a.target.textureId, b.target.textureId, weight, flow, b.us - a.us)
     }
 
     /** Releases clips not drawn for more than [idleFrames] output frames. */

@@ -176,7 +176,7 @@ internal class FxRenderer(
         val mainInput: Int? = when {
             recipe.mainComp != null -> compose(steps, recipe.mainComp!!, reg)
             recipe.mainBlend != null -> recipe.mainBlend!!.let {
-                blendedFrame(steps, it.clipId, it.uri, it.sourceUs, it.mode, recipe.sourceWidth, recipe.sourceHeight, reg)
+                blendedFrame(steps, it.clipId, it.uri, it.sourceUs, it.mode, recipe.sourceWidth, recipe.sourceHeight, reg, it.shutter, it.stepUs)
             } ?: if (nested) null else 0
             nested -> null
             else -> 0
@@ -281,6 +281,8 @@ internal class FxRenderer(
         srcW: Int,
         srcH: Int,
         reg: () -> Int,
+        shutter: Float = 0f,
+        stepUs: Long = 0,
     ): Int? {
         val decoder = decoderFor(clipId, uri) ?: return null
         val (fitHalfW, fitHalfH) = fitHalf(srcW, srcH)
@@ -298,6 +300,8 @@ internal class FxRenderer(
         val out = reg()
         val weight = pair.weight
         val flow = pair.flow
+        // Motion blur span in "A to B" units: the shutter times how far the clip moves per output frame.
+        val blur = if (pair.gapUs > 0) (shutter * stepUs.toFloat() / pair.gapUs).coerceIn(0f, 4f) else 0f
         steps += if (flow == null) {
             Step(Kind.FRAME_MIX, intArrayOf(a, b), out) { p, inputs ->
                 p.bindTexture("uTexB", 1, inputs[1])
@@ -309,6 +313,7 @@ internal class FxRenderer(
                 p.bindTexture("uFlow", 2, inputs[2])
                 p.set1f("uWeight", weight)
                 p.set2f("uFlowScale", 1f / flow.width, 1f / flow.height)
+                p.set1f("uBlur", blur)
             }
         }
         return out

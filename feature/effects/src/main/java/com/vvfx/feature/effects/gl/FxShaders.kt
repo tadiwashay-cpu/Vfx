@@ -773,23 +773,50 @@ void main() {
 """
 
     /**
-     * Pixel motion: A is moved forward and B back along the motion to the in-between time, then
-     * mixed. Where the two moved frames still disagree (something appears, disappears or the motion
-     * guess is wrong) it falls back to the plain cross-fade, which ghosts instead of tearing.
+     * Pixel motion, the way a retiming plug-in builds in-between frames: A is moved forward and B
+     * back along the motion to the in-between time, then mixed by time. The motion is looked up
+     * once more where the pixel was at that time, so fast-moving edges land in place. Where the
+     * two moved frames still disagree (something is uncovered or hidden) the frame nearer in time
+     * wins on its own, which stretches slightly instead of showing a double image.
+     *
+     * `uBlur` > 0 adds motion blur: the same in-between frame is built at twelve times across the
+     * shutter (in A-to-B units) and averaged, so the blur follows each pixel's own motion.
      */
     const val FRAME_WARP = HEADER + """
 uniform sampler2D uTexB;
 uniform sampler2D uFlow;
 uniform float uWeight;
 uniform vec2 uFlowScale;
+uniform float uBlur;
 const float RANGE = $FLOW_RANGE;
-void main() {
-  vec2 f = (texture2D(uFlow, vUv).rg - 0.5) * (2.0 * RANGE) * uFlowScale;
-  vec3 a = texture2D(uTex, vUv - uWeight * f).rgb;
-  vec3 b = texture2D(uTexB, vUv + (1.0 - uWeight) * f).rgb;
-  vec3 plain = mix(texture2D(uTex, vUv).rgb, texture2D(uTexB, vUv).rgb, uWeight);
+
+vec2 flowAt(vec2 uv) {
+  return (texture2D(uFlow, uv).rg - 0.5) * (2.0 * RANGE) * uFlowScale;
+}
+
+vec3 between(vec2 f, float w) {
+  vec3 a = texture2D(uTex, vUv - w * f).rgb;
+  vec3 b = texture2D(uTexB, vUv + (1.0 - w) * f).rgb;
   float miss = smoothstep(0.06, 0.2, length(a - b));
-  gl_FragColor = vec4(mix(mix(a, b, uWeight), plain, miss), 1.0);
+  vec3 near = w < 0.5 ? a : b;
+  return mix(mix(a, b, w), near, miss);
+}
+
+void main() {
+  vec2 f0 = flowAt(vUv);
+  vec2 f = flowAt(vUv - (uWeight - 0.5) * f0);
+  if (uBlur < 0.01) {
+    gl_FragColor = vec4(between(f, uWeight), 1.0);
+    return;
+  }
+  // Twelve times across the shutter, shifted per pixel so any leftover steps become fine grain.
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float w = clamp(uWeight + ((float(i) + 0.5 + jitter) / 12.0 - 0.5) * uBlur, -0.5, 1.5);
+    acc += between(f, w);
+  }
+  gl_FragColor = vec4(acc / 12.0, 1.0);
 }
 """
 
