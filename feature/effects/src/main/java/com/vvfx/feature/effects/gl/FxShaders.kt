@@ -44,7 +44,10 @@ void main() {
     /** Primary grade + LUT, shared by the main-clip pass and the overlay pass. */
     private const val GRADE_FUNCTIONS = """
 uniform vec2 uSize;
-uniform mat3 uInv;
+// Inverse transforms, two rows per motion blur sample: sample i maps an output pixel (centred
+// coordinates) to the source pixel via (dot(uRows[2i], p), dot(uRows[2i+1], p)).
+uniform vec3 uRows[32];
+uniform float uSamples;
 uniform float uOpacity;
 uniform float uExposure;
 uniform vec3 uWb;
@@ -89,25 +92,62 @@ vec3 gradeColor(vec3 c) {
 
     /**
      * Clip transform + primary grade + LUT + fade. The transform is applied by inverse mapping:
-     * `uInv` maps an output pixel (centred coordinates) to the source pixel it shows.
+     * each row pair in `uRows` maps an output pixel (centred coordinates) to the source pixel it
+     * shows. With motion blur there is one pair per sample across the shutter and the samples
+     * are averaged (colour weighted by coverage, then graded once); otherwise `uSamples` is 1.
+     *
+     * The input is canvas-sized with the source letterboxed in it; `uContentHalf` is half the
+     * source's own frame, in input pixels. Alpha is the coverage of that frame (antialiased over
+     * about one output pixel, `uScale` being the clip scale), so the clip's effects only act on
+     * the clip and the empty canvas stays black, as with a layer in a compositor. Outside the
+     * frame the edge colour is kept so blurs do not pull in black.
+     *
+     * With `uFlatten` the result is composited onto black straight away (no effects follow);
+     * otherwise [FLATTEN] does it after the clip's effects.
      */
     const val GRADE = HEADER + GRADE_FUNCTIONS + """
+uniform vec2 uContentHalf;
+uniform float uScale;
+uniform float uFlatten;
 void main() {
-  vec2 p = (vUv - 0.5) * uSize;
-  vec2 s = (uInv * vec3(p, 1.0)).xy;
-  vec2 uv = s / uSize + 0.5;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
-    return;
+  vec3 ph = vec3((vUv - 0.5) * uSize, 1.0);
+  vec3 acc = vec3(0.0);
+  vec3 first = vec3(0.0);
+  float cov = 0.0;
+  for (int i = 0; i < 16; i++) {
+    if (float(i) >= uSamples) break;
+    vec2 s = vec2(dot(uRows[2 * i], ph), dot(uRows[2 * i + 1], ph));
+    vec2 inside = uContentHalf - abs(s);
+    float c = clamp(min(inside.x, inside.y) * uScale + 0.5, 0.0, 1.0);
+    vec2 cs = clamp(s, 0.5 - uContentHalf, uContentHalf - 0.5);
+    vec3 col = texture2D(uTex, cs / uSize + 0.5).rgb;
+    if (i == 0) first = col;
+    acc += col * c;
+    cov += c;
   }
-  gl_FragColor = vec4(gradeColor(texture2D(uTex, uv).rgb) * uOpacity, 1.0);
+  vec3 g = gradeColor(cov > 0.0001 ? acc / cov : first);
+  float a = cov / uSamples * uOpacity;
+  if (uFlatten > 0.5) {
+    gl_FragColor = vec4(g * a, 1.0);
+  } else {
+    gl_FragColor = vec4(g, a);
+  }
+}
+"""
+
+    /** Composites a straight-alpha layer onto black: the main clip after its effects. */
+    const val FLATTEN = HEADER + """
+void main() {
+  vec4 c = texture2D(uTex, vUv);
+  gl_FragColor = vec4(c.rgb * c.a, 1.0);
 }
 """
 
     /**
      * Overlay video, step 1: samples the decoder's external texture, fits it into the canvas
-     * (`uFitHalf` is half its fitted size in pixels), applies its transform and grade, and writes
-     * it onto a transparent layer. Alpha is coverage only (antialiased over about one output pixel);
+     * (`uFitHalf` is half its fitted size in pixels), applies its transform (averaged over the
+     * shutter samples with motion blur, as in [GRADE]) and grade, and writes it onto a
+     * transparent layer. Alpha is coverage only (antialiased over about one output pixel);
      * outside the frame the edge colour is kept so later blurs do not pull in black.
      * Opacity and the blend mode are applied by [BLEND].
      */
@@ -124,13 +164,23 @@ uniform vec2 uFitHalf;
 uniform float uScale;
 """ + GRADE_FUNCTIONS + """
 void main() {
-  vec2 p = (vUv - 0.5) * uSize;
-  vec2 s = (uInv * vec3(p, 1.0)).xy;
-  vec2 uv = s / (2.0 * uFitHalf) + 0.5;
-  vec2 inside = (0.5 - abs(uv - 0.5)) * 2.0 * uFitHalf * uScale;
-  float coverage = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
-  vec2 st = (uSt * vec4(clamp(uv, 0.0, 1.0), 0.0, 1.0)).xy;
-  gl_FragColor = vec4(gradeColor(texture2D(uTex, st).rgb), coverage);
+  vec3 ph = vec3((vUv - 0.5) * uSize, 1.0);
+  vec3 acc = vec3(0.0);
+  vec3 first = vec3(0.0);
+  float cov = 0.0;
+  for (int i = 0; i < 16; i++) {
+    if (float(i) >= uSamples) break;
+    vec2 s = vec2(dot(uRows[2 * i], ph), dot(uRows[2 * i + 1], ph));
+    vec2 uv = s / (2.0 * uFitHalf) + 0.5;
+    vec2 inside = (0.5 - abs(uv - 0.5)) * 2.0 * uFitHalf * uScale;
+    float c = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+    vec2 st = (uSt * vec4(clamp(uv, 0.0, 1.0), 0.0, 1.0)).xy;
+    vec3 col = texture2D(uTex, st).rgb;
+    if (i == 0) first = col;
+    acc += col * c;
+    cov += c;
+  }
+  gl_FragColor = vec4(gradeColor(cov > 0.0001 ? acc / cov : first), cov / uSamples);
 }
 """
 
@@ -355,6 +405,6 @@ void main() {
             "copy" to COPY, "grade" to GRADE, "blur" to BLUR, "sharpen" to SHARPEN, "vignette" to VIGNETTE,
             "grain" to GRAIN, "chromatic" to CHROMATIC, "pixelate" to PIXELATE, "glitch" to GLITCH,
             "mirror" to MIRROR, "invert" to INVERT, "mono" to MONO, "bright" to BRIGHT_PASS,
-            "glow_combine" to GLOW_COMBINE, "overlay" to OVERLAY, "place_oes" to PLACE_OES, "blend" to BLEND,
+            "glow_combine" to GLOW_COMBINE, "overlay" to OVERLAY, "place_oes" to PLACE_OES, "blend" to BLEND, "flatten" to FLATTEN,
         )
 }

@@ -51,6 +51,10 @@ data class Layer(
     /** Stereo pan, -1 (left) .. 1 (right). */
     val pan: Float = 0f,
     val expanded: Boolean = false,
+    /** Layer switch: blur clips on this layer along their animated movement. */
+    val motionBlur: Boolean = false,
+    /** Layer switch: how frames are made when a clip's speed differs from its source. */
+    val frameBlend: FrameBlend = FrameBlend.OFF,
 ) {
     val hasAudio: Boolean get() = type == LayerType.AUDIO || (type == LayerType.VIDEO && clips.any { (it as? MediaClip)?.hasAudio == true })
 
@@ -92,6 +96,8 @@ data class Project(
     val layers: List<Layer>,
     val masterVolume: Float = 1f,
     val bookmarks: List<Bookmark> = emptyList(),
+    /** Shutter settings for layers with motion blur on. */
+    val motionBlur: MotionBlurSettings = MotionBlurSettings(),
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
 ) {

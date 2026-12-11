@@ -19,6 +19,7 @@ import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.OverlayDraw
 import com.vvfx.core.model.TextDraw
+import com.vvfx.core.model.TransformValues
 import com.vvfx.feature.effects.FrameRecipeProvider
 import com.vvfx.feature.effects.lut.LutStore
 import com.vvfx.feature.effects.text.TextEngine
@@ -49,7 +50,7 @@ internal class FxRenderer(
         PIXELATE(FxShaders.PIXELATE), GLITCH(FxShaders.GLITCH), MIRROR(FxShaders.MIRROR),
         INVERT(FxShaders.INVERT), MONO(FxShaders.MONO), BRIGHT(FxShaders.BRIGHT_PASS),
         GLOW_COMBINE(FxShaders.GLOW_COMBINE), OVERLAY(FxShaders.OVERLAY),
-        PLACE_OES(FxShaders.PLACE_OES), BLEND(FxShaders.BLEND),
+        PLACE_OES(FxShaders.PLACE_OES), BLEND(FxShaders.BLEND), FLATTEN(FxShaders.FLATTEN),
     }
 
     /** One pass: reads [inputs] (register indices; none for overlay placement), writes register [output]. */
@@ -127,14 +128,20 @@ internal class FxRenderer(
         val scale = min(width, height) / 1080f
         val time = recipe.timelineUs / 1_000_000f
 
-        // 1. Transform, fade and primary grade (always runs; identity values make it a copy).
+        // 1. Transform, fade and primary grade, on the clip's own frame (always runs; identity
+        // values make it a copy). 2. The clip's effects, then onto black.
+        val (contentHalfW, contentHalfH) = fitHalf(recipe.sourceWidth, recipe.sourceHeight)
+        val mainInverse = inverseRows(recipe.transform, recipe.motionSamples)
+        val mainOpacity = recipe.transform.opacity * recipe.fade
         var cur = reg()
-        steps += gradeStep(0, cur, recipe.grade, recipe.transform.let { t ->
-            Mat3.inverseTransform(t.scale, t.rotationDeg, t.x * width, -t.y * height)
-        }, recipe.transform.opacity * recipe.fade)
-
-        // 2. Clip effect stack.
-        cur = appendEffects(steps, recipe.effects, cur, scale, time, ::reg)
+        val flattenNow = recipe.effects.isEmpty()
+        steps += gradeStep(0, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow)
+        if (!flattenNow) {
+            cur = appendEffects(steps, recipe.effects, cur, scale, time, ::reg)
+            val flat = reg()
+            steps += Step(Kind.FLATTEN, intArrayOf(cur), flat) { _, _ -> }
+            cur = flat
+        }
 
         // 3. Overlay videos, bottom first: placed and graded on a transparent layer, then that
         // layer's own effects, then blended onto what is below.
@@ -142,9 +149,9 @@ internal class FxRenderer(
             val decoder = overlayFrame(o) ?: continue
             val texId = decoder.textureId
             val st = decoder.transform.copyOf()
-            val (fitHalfW, fitHalfH) = fitHalf(o)
+            val (fitHalfW, fitHalfH) = fitHalf(o.width, o.height)
             val t = o.transform
-            val inverse = Mat3.inverseTransform(t.scale, t.rotationDeg, t.x * width, -t.y * height)
+            val inverse = inverseRows(t, o.motionSamples)
             val layer = reg()
             steps += Step(Kind.PLACE_OES, IntArray(0), layer) { p, _ ->
                 p.bindExternalTexture("uTex", 0, texId)
@@ -169,7 +176,7 @@ internal class FxRenderer(
         for (adj in recipe.adjustments) {
             if (!adj.grade.isIdentity) {
                 val out = reg()
-                steps += gradeStep(cur, out, adj.grade, Mat3.IDENTITY, 1f)
+                steps += gradeStep(cur, out, adj.grade, IDENTITY_ROWS, 1f, width / 2f, height / 2f, 1f, flatten = true)
                 cur = out
             }
             cur = appendEffects(steps, adj.effects, cur, scale, time, ::reg)
@@ -184,13 +191,40 @@ internal class FxRenderer(
         return steps
     }
 
-    private fun gradeStep(input: Int, output: Int, grade: ColorGrade, inverse: FloatArray, opacity: Float): Step =
-        Step(Kind.GRADE, intArrayOf(input), output) { p, inputs -> setGrade(p, grade, inverse, opacity, inputs[0]) }
+    private fun gradeStep(
+        input: Int,
+        output: Int,
+        grade: ColorGrade,
+        inverse: InverseRows,
+        opacity: Float,
+        contentHalfW: Float,
+        contentHalfH: Float,
+        clipScale: Float,
+        flatten: Boolean,
+    ): Step = Step(Kind.GRADE, intArrayOf(input), output) { p, inputs ->
+        setGrade(p, grade, inverse, opacity, inputs[0])
+        p.set2f("uContentHalf", contentHalfW, contentHalfH)
+        p.set1f("uScale", clipScale.coerceAtLeast(0.01f))
+        p.set1f("uFlatten", if (flatten) 1f else 0f)
+    }
+
+    /** Inverse transform rows for the shaders' `uRows`: one pair per motion blur sample, or one pair. */
+    class InverseRows(val rows: FloatArray, val samples: Int)
+
+    private fun inverseRows(t: TransformValues, motionSamples: List<TransformValues>): InverseRows {
+        val list = motionSamples.ifEmpty { listOf(t) }.take(MAX_MOTION_SAMPLES)
+        val rows = FloatArray(list.size * 6)
+        list.forEachIndexed { i, v ->
+            Mat3.inverseRowMajor(v.scale, v.rotationDeg, v.x * width, -v.y * height).copyInto(rows, i * 6, 0, 6)
+        }
+        return InverseRows(rows, list.size)
+    }
 
     /** Uniforms shared by the grade and overlay-placement shaders. */
-    private fun setGrade(p: FxProgram, grade: ColorGrade, inverse: FloatArray, opacity: Float, fallbackTex: Int) {
+    private fun setGrade(p: FxProgram, grade: ColorGrade, inverse: InverseRows, opacity: Float, fallbackTex: Int) {
         p.set2f("uSize", width.toFloat(), height.toFloat())
-        p.setMat3("uInv", inverse)
+        p.set3fv("uRows", inverse.rows, inverse.samples * 2)
+        p.set1f("uSamples", inverse.samples.toFloat())
         p.set1f("uOpacity", opacity.coerceIn(0f, 1f))
         p.set1f("uExposure", 2f.pow(grade.exposure))
         p.set3f("uWb", ColorMath.whiteBalance(grade))
@@ -207,12 +241,12 @@ internal class FxRenderer(
         p.set1f("uLutMix", if (lut != null) grade.lutIntensity else 0f)
     }
 
-    /** Half the size, in output pixels, of the overlay's frame fitted inside the canvas at scale 1. */
-    private fun fitHalf(o: OverlayDraw): Pair<Float, Float> {
+    /** Half the size, in output pixels, of a source frame of [srcW]x[srcH] fitted inside the canvas at scale 1. */
+    private fun fitHalf(srcW: Int, srcH: Int): Pair<Float, Float> {
         val w = width.toFloat()
         val h = height.toFloat()
         val canvasAspect = w / h
-        val srcAspect = if (o.width > 0 && o.height > 0) o.width.toFloat() / o.height else canvasAspect
+        val srcAspect = if (srcW > 0 && srcH > 0) srcW.toFloat() / srcH else canvasAspect
         return if (srcAspect > canvasAspect) w / 2f to w / srcAspect / 2f else h * srcAspect / 2f to h / 2f
     }
 
@@ -436,6 +470,9 @@ internal class FxRenderer(
 
     private companion object {
         const val TAG = "FxRenderer"
+        /** Matches the `uRows[32]` array size in the shaders. */
+        const val MAX_MOTION_SAMPLES = 16
+        val IDENTITY_ROWS = InverseRows(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f), 1)
         /** Overlay decoders open at once; hardware decoders are a limited resource. */
         const val MAX_DECODERS = 4
         /** Release a decoder after this many output frames without its overlay on screen. */
@@ -465,16 +502,43 @@ internal class OverlayTexture(val width: Int, val height: Int) {
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
     }
 
+    private val blurLayerPaint = android.graphics.Paint().apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
+    }
+
     fun update(texts: List<TextDraw>, engine: TextEngine): Int {
-        val key = texts.map { Triple(it.clip, it.transform, it.animation) }
+        val key = texts.map { listOf(it.clip, it.transform, it.animation, it.motionSamples) }
         if (key != lastKey) {
             bitmap.eraseColor(Color.TRANSPARENT)
-            texts.forEach { engine.draw(canvas, it, width, height) }
+            texts.forEach { draw ->
+                if (draw.motionSamples.isEmpty()) {
+                    engine.draw(canvas, draw, width, height)
+                } else {
+                    drawMotionBlurred(draw, engine)
+                }
+            }
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
             GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
             lastKey = key
         }
         return textureId
+    }
+
+    /**
+     * Motion blur for text: each shutter sample is drawn into its own layer and the layers are
+     * added at 1/n strength (premultiplied), which averages them exactly; the result is then
+     * composited over what is already drawn.
+     */
+    private fun drawMotionBlurred(draw: TextDraw, engine: TextEngine) {
+        val n = draw.motionSamples.size
+        canvas.saveLayer(null, null)
+        blurLayerPaint.alpha = (255f / n).toInt().coerceAtLeast(1)
+        for (sample in draw.motionSamples) {
+            canvas.saveLayer(null, blurLayerPaint)
+            engine.draw(canvas, draw.copy(transform = sample), width, height)
+            canvas.restore()
+        }
+        canvas.restore()
     }
 
     fun release() {

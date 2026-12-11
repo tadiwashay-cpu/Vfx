@@ -1,6 +1,6 @@
 # VVFX
 
-VVFX is a portrait-only video editor for Android, written in Kotlin with XML layouts. Its dark layout follows the DaVinci Resolve style: preview on top, timeline in the middle, and a bar of squircle tools at the bottom that open editors over the bottom half of the screen. There are no third-party video SDKs: preview runs on Media3 ExoPlayer, export runs on Media3 Transformer (MediaCodec underneath), and every effect is an OpenGL ES fragment shader.
+VVFX is a compositing video editor for Android phones and tablets, modelled on desktop compositors such as After Effects: layers with switches, keyframes on every property, effect stacks, nulls, adjustment layers, blend modes and motion blur, laid out for touch. It is written in Kotlin with XML layouts and runs in portrait. Its dark layout follows the DaVinci Resolve style: preview on top, timeline in the middle, and a bar of squircle tools at the bottom that open editors over the bottom half of the screen. There are no third-party video SDKs: preview runs on Media3 ExoPlayer, export runs on Media3 Transformer (MediaCodec underneath), and every effect is an OpenGL ES fragment shader.
 
 - **Min SDK** 26 · **target SDK** 34 · **compile SDK** 36
 - MVVM, Hilt, Room, Coroutines/Flow
@@ -11,14 +11,15 @@ VVFX is a portrait-only video editor for Android, written in Kotlin with XML lay
 | Area | What it does |
 | --- | --- |
 | Projects | Home grid with poster frames, rename and delete. New projects pick a frame size: 9:16, 16:9, 1:1, 4:5 or 21:9. Projects autosave to Room. |
-| Timeline | Custom Canvas view, not a RecyclerView. It has a fixed centre playhead and pinch zoom (two fingers or one after another) down to frame-accurate ticks. Fling scrub, snapping, edge trim handles, long-press move between layers, a collapsible layer header column, and 48dp/96dp rows with thumbnails, waveforms, fades and keyframe diamonds. Every clip shows its keyframes as diamonds; the one under the playhead is outlined. |
+| Timeline | Custom Canvas view, not a RecyclerView. Its playhead is fixed at the centre of the screen, and it has pinch zoom (two fingers or one after another) down to frame-accurate ticks. Fling scrub, snapping, edge trim handles, long-press move between layers, a collapsible layer header column with per-layer switches (graph editor, motion blur, frame blending, visibility or mute), and 48dp/96dp rows with thumbnails, waveforms, fades and keyframe diamonds. Every clip shows its keyframes (transform and effect) as diamonds; the one under the playhead is outlined. The selected clip gets a cyan outline, handles and label, and its layer header is highlighted. |
 | Bookmarks | Drop a bookmark anywhere with the Bookmark tool. Each has a name and one of eight colours, shows as a flag on the ruler and a line across the rows, can be dragged along the ruler, and is a snap point. Tap a flag to rename, recolour or delete it; the Timeline panel lists them and jumps between them. |
 | Editing | Split, duplicate, delete, trim and move. Undo/redo works across every edit, and a gesture counts as one undo step. |
 | Overlays | Extra video layers above the main one, picture-in-picture by default (Overlay tool). Each overlay has its own transform and keyframes, parent null, grade, effect stack and blend mode: Normal, Screen, Multiply, Overlay, Add, Lighten, Darken, Difference or Soft light. Its sound plays through its layer's mixer strip, and Extract audio works on it too. Drag videos between the main layer and overlay layers on the timeline; tap an overlay on the preview to select it. |
-| Preview | SurfaceView plus ExoPlayer, with the GL effect chain applied live. An on-canvas transform overlay supports move and pinch-rotate-scale, with centre and 90° snapping and haptics. |
-| Keyframes | Position, scale, rotation and opacity can be keyframed. The Keyframe tool keys every property of the selected clip (or the video under the playhead) at the playhead, and a diamond appears on the clip. Easing options are linear, ease in, ease out, ease in-out, overshoot and hold. You can jump between keyframes from the Properties panel. |
+| Preview | SurfaceView plus ExoPlayer, with the GL effect chain applied live. Tapping selects a clip. Move and pinch-rotate-scale on the canvas only work in Transform mode (the button in the preview's corner), so the picture never slides by accident; snapping to the centre and to 90° comes with haptics. |
+| Keyframes | Position, scale, rotation and opacity can be keyframed, and so can every continuous effect setting (the diamond next to each slider; long-press it to stop animating). The Keyframe tool keys every property of the selected clip (or the video under the playhead) at the playhead, and a diamond appears on the clip. Easing options are linear, ease in, ease out, ease in-out, overshoot and hold. You can jump between keyframes from the Properties panel. |
 | Nulls | Invisible transform controllers. Set a video's or title's Parent to a null and it moves, scales and rotates with the null, including the null's keyframes. Nulls can be parented to other nulls (loops are refused) and show as a crosshair on the preview, with a dashed line to each child. |
-| Effects | An ordered effect stack per clip or adjustment layer: Blur, Sharpen, Vignette, Film grain, RGB split, Pixelate, Glitch, Mirror, Invert, Mono tint and Glow. Effects run top to bottom and can be reordered, switched off, reset and removed. An adjustment layer applies its grade and effects to everything below it while it plays. |
+| Effects | An ordered effect stack per clip or adjustment layer: Blur, Sharpen, Vignette, Film grain, RGB split, Pixelate, Glitch, Mirror, Invert, Mono tint and Glow. Effects run top to bottom on the clip's own frame (the empty canvas around a moved or letterboxed clip stays black) and can be reordered, switched off, reset, removed and keyframed. An adjustment layer applies its grade and effects to everything below it while it plays. |
+| Motion blur | A per-layer switch. Moving clips, titles and overlays (including movement inherited from nulls) are drawn at several sub-frame times across the shutter and averaged. Shutter angle, phase and samples are project settings in the Timeline panel. |
 | Color | Lift/gamma/gain wheels with master sliders, plus exposure, contrast, saturation, temperature, tint and hue. Six built-in LUTs ship: Cinematic, Warm, Cold, B&W, Fade and Punchy. You can import `.cube` LUTs and set a LUT mix. |
 | Text | Title clips with font, size, colour, box/outline styles, alignment and spacing. In/out animations: Fade, Slide up, Pop and Typewriter. Titles are rendered into the same GL pass as the video. |
 | Audio | Audio layers from imported files. Extract audio moves a video's sound onto its own audio layer, lined up with the video, and mutes the video. Clip volume, mute and fades. Mixer strips per layer have volume, pan, mute and solo, plus a master strip. |
@@ -90,12 +91,12 @@ Passes run in this order: main clip transform and grade, main clip effects, then
 
 Checked in CI-like conditions, without a device:
 
-- `:core:model` has 63 unit tests, all passing. They cover keyframes, timeline edits, the effect stack, parenting maths, bookmarks, extract audio, overlays (placement, stacking, recipe, moving between layers, sound), the LUT parser, the colour model and JSON round-trips.
+- `:core:model` has 78 unit tests, all passing. They cover keyframes (transform and effect), timeline edits, the effect stack, parenting maths, bookmarks, extract audio, overlays (placement, stacking, recipe, moving between layers, sound), motion blur sampling, the LUT parser, the colour model and JSON round-trips.
 - Debug and minified release builds succeed.
 - Lint reports no errors.
-- All 17 GLSL fragment shaders, including the overlay placement and blend passes, pass `glslangValidator`.
+- All 18 GLSL fragment shaders, including the multi-sample grade and overlay placement passes, pass `glslangValidator`.
 
-Not yet checked on a device or emulator: GL rendering output, overlay decoding and blending, playback and A/V sync, and export.
+Not yet checked on a device or emulator: GL rendering output, motion blur, overlay decoding and blending, playback and A/V sync, and export.
 
 ## Roadmap
 

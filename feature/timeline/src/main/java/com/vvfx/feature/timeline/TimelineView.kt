@@ -26,6 +26,7 @@ import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.Bookmark
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.EffectClip
+import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.Layer
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
@@ -35,7 +36,7 @@ import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TimelineEditor
 import com.vvfx.core.model.TrimEdge
-import com.vvfx.core.model.transformOrNull
+import com.vvfx.core.model.keyframeTimes
 import com.vvfx.core.ui.VvfxColors
 import com.vvfx.core.ui.VvfxEase
 import com.vvfx.core.ui.dp
@@ -49,10 +50,11 @@ import com.vvfx.core.ui.R as UiR
 /**
  * Multi-layer timeline drawn entirely on a [Canvas].
  *
- * The playhead is fixed in the middle of the clip area and the content scrolls under it, so
+ * The playhead is fixed in the middle of the screen and the content scrolls under it, so
  * scrubbing is a horizontal drag anywhere on the timeline. Layers stack vertically in project
  * order with a sticky header column on the left (collapsible from the corner cell) and a sticky
- * ruler on top.
+ * ruler on top. Each header carries the layer's switches: graph editor, motion blur, frame
+ * blending and visibility (or mute for audio).
  *
  * Gestures:
  * - horizontal drag / fling: scrub; vertical drag: scroll layers
@@ -79,7 +81,8 @@ class TimelineView @JvmOverloads constructor(
         fun onClipMoved(clipId: String, newStartUs: Long, targetLayerId: String)
         fun onClipTrimmed(clipId: String, edge: TrimEdge, edgeUs: Long, final: Boolean)
         fun onLayerHeaderTap(layerId: String)
-        fun onLayerToggle(layerId: String)
+        /** One of the layer's header switches was tapped. */
+        fun onLayerSwitch(layerId: String, switch: LayerSwitch)
         fun onKeyframeTap(clipId: String, timelineUs: Long)
         fun onAddMedia()
         /** A bookmark flag on the ruler was tapped. */
@@ -102,6 +105,15 @@ class TimelineView @JvmOverloads constructor(
         set(value) {
             field = value
             syncPlayhead()
+        }
+
+    /** Layer whose graph editor is open; its graph switch lights up. */
+    var graphLayerId: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     private var project: Project? = null
@@ -128,7 +140,7 @@ class TimelineView @JvmOverloads constructor(
             }
         }
 
-    private val headerExpandedW = dp(96f)
+    private val headerExpandedW = dp(112f)
     private val headerCollapsedW = dp(36f)
     private var headerWidth = headerExpandedW
     private var headerAnimator: ValueAnimator? = null
@@ -271,7 +283,8 @@ class TimelineView @JvmOverloads constructor(
             post { zoomToFit() }
             return
         }
-        val area = (width - headerWidth) * 0.45f
+        // At time zero the whole project sits right of the playhead.
+        val area = (width - playheadX) * 0.9f
         pixelsPerSecond = area / (dur / 1_000_000f)
     }
 
@@ -279,7 +292,8 @@ class TimelineView @JvmOverloads constructor(
 
     // region Geometry -----------------------------------------------------------------------------------
 
-    private val playheadX: Float get() = headerWidth + (width - headerWidth) / 2f
+    /** The playhead stays at the centre of the screen (right of the header if the view is very narrow). */
+    private val playheadX: Float get() = max(width / 2f, headerWidth + dp(32f))
 
     private fun xOf(us: Long): Float = playheadX + (us - positionUs) * pixelsPerSecond / 1_000_000f
 
@@ -441,7 +455,15 @@ class TimelineView @JvmOverloads constructor(
         // Keyframes are always shown, so a diamond appears as soon as one is set.
         drawKeyframes(c, clip, r, selected)
 
-        strokePaint.strokeWidth = if (selected) dp(2f) else dp(1f)
+        if (selected) {
+            // Soft outer ring so the selection reads at a glance.
+            strokePaint.strokeWidth = dp(4f)
+            strokePaint.color = VvfxColors.withAlpha(VvfxColors.CYAN, 0.28f)
+            rect.set(r)
+            rect.inset(-dp(1.5f), -dp(1.5f))
+            c.drawRoundRect(rect, radius + dp(1.5f), radius + dp(1.5f), strokePaint)
+        }
+        strokePaint.strokeWidth = if (selected) dp(2.5f) else dp(1f)
         strokePaint.color = if (selected) VvfxColors.CYAN else VvfxColors.withAlpha(edge, 0.55f * alpha)
         rect.set(r)
         rect.inset(strokePaint.strokeWidth / 2, strokePaint.strokeWidth / 2)
@@ -570,13 +592,15 @@ class TimelineView @JvmOverloads constructor(
         if (count <= 0) return
         val shown = if (count < text.length) text.substring(0, max(1, count - 1)) + "…" else text
         val baseline = r.top + dp(14f)
-        if (clip is MediaClip) {
+        if (clip is MediaClip || selected) {
             val tw = labelPaint.measureText(shown)
-            fillPaint.color = VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.55f)
+            fillPaint.color = if (selected) VvfxColors.CYAN else VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.55f)
             rect.set(left - dp(3f), r.top + dp(3f), left + tw + dp(3f), baseline + dp(4f))
             c.drawRoundRect(rect, dp(3f), dp(3f), fillPaint)
         }
+        labelPaint.color = if (selected) VvfxColors.BG_PRIMARY else VvfxColors.TEXT_PRIMARY
         c.drawText(shown, left, baseline, labelPaint)
+        labelPaint.color = VvfxColors.TEXT_PRIMARY
         if (selected && r.height() > dp(36f)) {
             val dur = TimeFormat.short(clip.durationUs)
             val dw = rulerTextPaint.measureText(dur)
@@ -588,7 +612,7 @@ class TimelineView @JvmOverloads constructor(
         }
     }
 
-    private fun keyframeTimes(clip: Clip): List<Long> = clip.transformOrNull?.keyframeTimes() ?: emptyList()
+    private fun keyframeTimes(clip: Clip): List<Long> = clip.keyframeTimes()
 
     private fun diamond(cx: Float, cy: Float, s: Float) {
         path.reset()
@@ -874,10 +898,18 @@ class TimelineView @JvmOverloads constructor(
             val top = rowTop(i)
             val rh = rowHeight(layer)
             if (top + rh < rulerH || top > h) continue
-            fillPaint.color = if (i == selectedLayer) VvfxColors.BG_ELEVATED else VvfxColors.BG_SURFACE
+            val isSelected = i == selectedLayer
+            fillPaint.color = if (isSelected) VvfxColors.BG_ELEVATED else VvfxColors.BG_SURFACE
             rect.set(dp(4f), top, headerWidth - dp(4f), top + rh)
             c.drawRoundRect(rect, dp(6f), dp(6f), fillPaint)
-            val cy = top + min(rh, rowCollapsedH) / 2f
+            if (isSelected) {
+                strokePaint.strokeWidth = dp(1.5f)
+                strokePaint.color = VvfxColors.CYAN
+                rect.inset(dp(0.75f), dp(0.75f))
+                c.drawRoundRect(rect, dp(6f), dp(6f), strokePaint)
+                fillPaint.color = VvfxColors.CYAN
+                c.drawRoundRect(dp(4f), top + dp(8f), dp(7f), top + rh - dp(8f), dp(1.5f), dp(1.5f), fillPaint)
+            }
             val edge = when (layer.type) {
                 LayerType.VIDEO -> VvfxColors.CLIP_VIDEO_EDGE
                 LayerType.AUDIO -> VvfxColors.CLIP_AUDIO_EDGE
@@ -894,37 +926,85 @@ class TimelineView @JvmOverloads constructor(
                 else -> UiR.drawable.ic_effect
             }
             if (collapsed) {
-                drawIcon(c, typeIcon, headerWidth / 2f, cy, dp(16f), edge)
-            } else {
-                drawIcon(c, typeIcon, dp(18f), cy, dp(16f), edge)
-                if (layer.type != LayerType.NULL) drawLayerToggle(c, layer, cy)
-                val nameLeft = dp(30f)
-                val avail = headerWidth - dp(32f) - nameLeft
-                val name = layer.name
-                val n = headerTextPaint.breakText(name, true, avail, null)
-                val shown = if (n < name.length) name.substring(0, max(1, n - 1)) + "…" else name
-                headerTextPaint.color = if (layer.locked) VvfxColors.TEXT_SECONDARY else VvfxColors.TEXT_PRIMARY
-                c.drawText(shown, nameLeft, cy + dp(4f), headerTextPaint)
-                if (layer.solo) {
-                    rulerTextPaint.color = VvfxColors.AMBER
-                    c.drawText("S", nameLeft, cy + dp(17f), rulerTextPaint)
-                    rulerTextPaint.color = VvfxColors.TEXT_SECONDARY
-                }
+                drawIcon(c, typeIcon, headerWidth / 2f, top + min(rh, rowCollapsedH) / 2f, dp(16f), if (isSelected) VvfxColors.CYAN else edge)
+                continue
             }
+            val nameY = top + dp(16f)
+            drawIcon(c, typeIcon, dp(16f), nameY, dp(14f), if (isSelected) VvfxColors.CYAN else edge)
+            val nameLeft = dp(28f)
+            val avail = headerWidth - dp(8f) - nameLeft
+            val name = if (layer.solo) "S · " + layer.name else layer.name
+            val n = headerTextPaint.breakText(name, true, avail, null)
+            val shown = if (n < name.length) name.substring(0, max(1, n - 1)) + "…" else name
+            headerTextPaint.color = when {
+                isSelected -> VvfxColors.CYAN
+                layer.locked -> VvfxColors.TEXT_SECONDARY
+                else -> VvfxColors.TEXT_PRIMARY
+            }
+            c.drawText(shown, nameLeft, nameY + dp(4f), headerTextPaint)
+            val switches = switchesFor(layer)
+            switches.forEachIndexed { k, sw -> drawSwitch(c, layer, sw, switchX(k, switches.size), switchY(top)) }
         }
         linePaint.color = VvfxColors.BORDER
         c.drawLine(headerWidth - 0.5f, rulerH, headerWidth - 0.5f, h, linePaint)
         c.restore()
     }
 
-    private fun drawLayerToggle(c: Canvas, layer: Layer, cy: Float) {
-                val toggleIcon = if (layer.type == LayerType.AUDIO) {
-                    if (layer.muted) UiR.drawable.ic_mute else UiR.drawable.ic_volume
-                } else {
-                    if (layer.hidden) UiR.drawable.ic_eye_off else UiR.drawable.ic_eye
-                }
-                val toggleOff = if (layer.type == LayerType.AUDIO) layer.muted else layer.hidden
-                drawIcon(c, toggleIcon, headerWidth - dp(20f), cy, dp(16f), if (toggleOff) VvfxColors.RED else VvfxColors.TEXT_SECONDARY)
+    /** Switches shown on a layer's header, left to right. */
+    private fun switchesFor(layer: Layer): List<LayerSwitch> = when (layer.type) {
+        LayerType.VIDEO -> listOf(LayerSwitch.GRAPH, LayerSwitch.MOTION_BLUR, LayerSwitch.FRAME_BLEND, LayerSwitch.VISIBILITY)
+        LayerType.TEXT -> listOf(LayerSwitch.GRAPH, LayerSwitch.MOTION_BLUR, LayerSwitch.VISIBILITY)
+        LayerType.EFFECT -> listOf(LayerSwitch.GRAPH, LayerSwitch.VISIBILITY)
+        LayerType.NULL -> listOf(LayerSwitch.GRAPH)
+        LayerType.AUDIO -> listOf(LayerSwitch.VISIBILITY)
+    }
+
+    private val switchPitch get() = dp(23f)
+
+    /** Centre x of switch [k] of [count]; switches are right-aligned in the header. */
+    private fun switchX(k: Int, count: Int): Float = headerWidth - dp(17f) - (count - 1 - k) * switchPitch
+
+    private fun switchY(rowTop: Float): Float = rowTop + rowCollapsedH - dp(14f)
+
+    private fun drawSwitch(c: Canvas, layer: Layer, sw: LayerSwitch, cx: Float, cy: Float) {
+        val (icon, on, tint) = when (sw) {
+            LayerSwitch.VISIBILITY -> if (layer.type == LayerType.AUDIO) {
+                Triple(if (layer.muted) UiR.drawable.ic_mute else UiR.drawable.ic_volume, false, if (layer.muted) VvfxColors.RED else VvfxColors.TEXT_SECONDARY)
+            } else {
+                Triple(if (layer.hidden) UiR.drawable.ic_eye_off else UiR.drawable.ic_eye, false, if (layer.hidden) VvfxColors.RED else VvfxColors.TEXT_SECONDARY)
+            }
+            LayerSwitch.MOTION_BLUR -> Triple(UiR.drawable.ic_motion_blur, layer.motionBlur, if (layer.motionBlur) VvfxColors.CYAN else VvfxColors.TEXT_DISABLED)
+            LayerSwitch.FRAME_BLEND -> when (layer.frameBlend) {
+                FrameBlend.OFF -> Triple(UiR.drawable.ic_frame_blend, false, VvfxColors.TEXT_DISABLED)
+                FrameBlend.FRAME_MIX -> Triple(UiR.drawable.ic_frame_blend, true, VvfxColors.CYAN)
+                FrameBlend.PIXEL_MOTION -> Triple(UiR.drawable.ic_frame_blend_motion, true, VvfxColors.CYAN)
+            }
+            LayerSwitch.GRAPH -> {
+                val open = graphLayerId == layer.id
+                val animated = layer.clips.any { it.keyframeTimes().isNotEmpty() }
+                Triple(UiR.drawable.ic_graph, open, when {
+                    open -> VvfxColors.CYAN
+                    animated -> VvfxColors.KEYFRAME
+                    else -> VvfxColors.TEXT_DISABLED
+                })
+            }
+        }
+        if (on) {
+            fillPaint.color = VvfxColors.withAlpha(VvfxColors.CYAN, 0.16f)
+            val half = dp(10.5f)
+            c.drawRoundRect(cx - half, cy - half, cx + half, cy + half, dp(5f), dp(5f), fillPaint)
+        }
+        drawIcon(c, icon, cx, cy, dp(15f), tint)
+    }
+
+    /** The header switch under ([x], [y]) in row [row], if any. */
+    private fun switchAt(row: Int, x: Float, y: Float): LayerSwitch? {
+        val layer = layers[row]
+        val cy = switchY(rowTop(row))
+        if (abs(y - cy) > dp(13f)) return null
+        val switches = switchesFor(layer)
+        val k = switches.indices.minByOrNull { abs(switchX(it, switches.size) - x) } ?: return null
+        return switches[k].takeIf { abs(switchX(k, switches.size) - x) <= switchPitch / 2f + dp(1f) }
     }
 
     private fun drawCorner(c: Canvas) {
@@ -1088,7 +1168,9 @@ class TimelineView @JvmOverloads constructor(
             val row = rowIndexAt(y) ?: return
             val layer = layers[row]
             val collapsed = headerWidth < headerExpandedW * 0.6f
-            if (!collapsed && layer.type != LayerType.NULL && x > headerWidth - dp(36f)) listener?.onLayerToggle(layer.id) else listener?.onLayerHeaderTap(layer.id)
+            val sw = if (collapsed) null else switchAt(row, x, y)
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            if (sw != null) listener?.onLayerSwitch(layer.id, sw) else listener?.onLayerHeaderTap(layer.id)
             return
         }
         if (addButtonRect(dst)) {

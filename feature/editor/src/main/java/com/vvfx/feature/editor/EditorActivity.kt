@@ -61,6 +61,7 @@ import com.vvfx.feature.export.ExportEngine
 import com.vvfx.feature.export.ExportSheet
 import com.vvfx.feature.preview.PreviewView
 import com.vvfx.feature.preview.TransformOverlayView
+import com.vvfx.feature.timeline.LayerSwitch
 import com.vvfx.feature.timeline.PlayheadView
 import com.vvfx.feature.timeline.TimelineView
 import dagger.hilt.android.AndroidEntryPoint
@@ -386,7 +387,7 @@ class EditorActivity : AppCompatActivity() {
 
             override fun onLayerHeaderTap(layerId: String) = showLayerMenu(layerId)
 
-            override fun onLayerToggle(layerId: String) = vm.toggleLayer(layerId)
+            override fun onLayerSwitch(layerId: String, switch: LayerSwitch) = onLayerSwitchTap(layerId, switch)
 
             override fun onKeyframeTap(clipId: String, timelineUs: Long) {
                 vm.pause()
@@ -408,6 +409,7 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun setupPreview() {
+        preview.transformButton.setOnClickListener { vm.toggleTransformMode() }
         preview.overlay.listener = object : TransformOverlayView.Listener {
             override fun onTransformChanged(clipId: String, values: TransformValues, final: Boolean) =
                 vm.setTransformValues(clipId, values, final)
@@ -415,6 +417,15 @@ class EditorActivity : AppCompatActivity() {
             override fun onTapClip(clipId: String?) = selectAndOpen(clipId)
 
             override fun onDoubleTapClip(clipId: String) = showTextEditor(clipId)
+        }
+    }
+
+    private fun onLayerSwitchTap(layerId: String, switch: LayerSwitch) {
+        when (switch) {
+            LayerSwitch.VISIBILITY -> vm.toggleLayer(layerId)
+            LayerSwitch.MOTION_BLUR -> vm.toggleMotionBlur(layerId)
+            LayerSwitch.FRAME_BLEND -> vm.cycleFrameBlend(layerId)
+            LayerSwitch.GRAPH -> message("The graph editor is coming in the next build")
         }
     }
 
@@ -514,6 +525,7 @@ class EditorActivity : AppCompatActivity() {
 
         timeline.setProject(p, s.selectedClipId)
         val pos = vm.positionUs
+        preview.setTransformMode(s.transformMode)
         preview.bind(p, pos, s.selectedClipId)
         durationText.text = TimeFormat.timecode(p.durationUs, p.fps)
         val hasSelection = s.selectedClip != null

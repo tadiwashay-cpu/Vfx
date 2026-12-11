@@ -54,6 +54,12 @@ internal class FxProgram(vertexSource: String, fragmentSource: String) {
     }
 
     /** [columnMajor] is a 3x3 matrix in GL (column-major) order. */
+    /** Sets the first [count] elements of a `vec3` array uniform from [values] (3 floats each). */
+    fun set3fv(name: String, values: FloatArray, count: Int) {
+        val l = location(name)
+        if (l >= 0 && count > 0) GLES20.glUniform3fv(l, count, values, 0)
+    }
+
     fun setMat3(name: String, columnMajor: FloatArray) {
         val l = location(name)
         if (l >= 0) GLES20.glUniformMatrix3fv(l, 1, false, columnMajor, 0)
@@ -170,17 +176,20 @@ internal object Mat3 {
      * Inverse of "scale, rotate clockwise by [rotationDeg], then translate by (tx, ty) pixels" in
      * a y-up, frame-centred coordinate system. Positive [ty] here is up.
      */
-    fun inverseTransform(scale: Float, rotationDeg: Float, tx: Float, ty: Float): FloatArray {
+    fun inverseTransform(scale: Float, rotationDeg: Float, tx: Float, ty: Float): FloatArray =
+        transpose(inverseRowMajor(scale, rotationDeg, tx, ty))
+
+    /** [inverseTransform] in row-major order; its first two rows are what the shaders' `uRows` take. */
+    fun inverseRowMajor(scale: Float, rotationDeg: Float, tx: Float, ty: Float): FloatArray {
         val s = if (kotlin.math.abs(scale) < 1e-4f) 1e-4f else scale
         val theta = Math.toRadians(-rotationDeg.toDouble())
         // Inverse rotation is R(-theta).
         val c = kotlin.math.cos(-theta).toFloat()
         val sn = kotlin.math.sin(-theta).toFloat()
-        val row = floatArrayOf(
+        return floatArrayOf(
             c / s, -sn / s, -(c * tx - sn * ty) / s,
             sn / s, c / s, -(sn * tx + c * ty) / s,
             0f, 0f, 1f,
         )
-        return transpose(row)
     }
 }

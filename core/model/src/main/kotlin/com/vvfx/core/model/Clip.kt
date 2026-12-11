@@ -180,6 +180,10 @@ val Clip.effectsOrNull: List<Effect>?
         else -> null
     }
 
+/** Sorted distinct times (clip-local) of every keyframe on the clip: transform and effect parameters. */
+fun Clip.keyframeTimes(): List<Long> =
+    ((transformOrNull?.keyframeTimes() ?: emptyList()) + EffectStack.keyframeTimes(effectsOrNull ?: emptyList())).distinct().sorted()
+
 /** Fade envelope for clips with fade in/out, evaluated at clip-local time. */
 fun fadeGain(localUs: Long, durationUs: Long, fadeInUs: Long, fadeOutUs: Long): Float {
     var g = 1f

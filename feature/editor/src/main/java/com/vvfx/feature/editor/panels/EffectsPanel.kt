@@ -17,6 +17,7 @@ import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.ParamSpec
 import com.vvfx.core.model.effectsOrNull
+import com.vvfx.core.model.keyframeTimes
 import com.vvfx.core.ui.PropertyRowView
 import com.vvfx.core.ui.R as UiR
 import com.vvfx.core.ui.VvfxColors
@@ -30,6 +31,11 @@ import com.vvfx.feature.editor.EditorViewModel
 /**
  * The effect stack of the selected video or adjustment clip (or the video under the playhead):
  * a list of effect cards that run top to bottom, plus a palette to add more.
+ *
+ * Every continuous setting has a keyframe diamond, like the stopwatch in a compositor's effect
+ * controls: tap it to set a keyframe at the playhead (or remove the one there), long-press it to
+ * stop animating. Once a setting is animated, moving its slider sets a keyframe at the playhead.
+ * Tapping a card selects it (highlighted).
  */
 class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPanel(context) {
 
@@ -43,12 +49,17 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
     private val subtitle = context.monoText()
     private val stackBox = context.vertical()
     private val stackEmpty = context.bodyText("No effects yet. Tap one below to add it.").apply { setPadding(0, dp(6), 0, dp(6)) }
+    private val keyframeBar = context.horizontal()
+    private val keyframeInfo = context.monoText()
 
     private var targetId: String? = null
     /** Card structure key (ids, types, enabled flags); cards are rebuilt only when it changes. */
     private var stackKey: String? = null
     private val paramRows = HashMap<String, PropertyRowView>()
     private val mirrorGroups = HashMap<String, ChipGroup>()
+    private val cards = HashMap<String, LinearLayout>()
+    private val cardTitles = HashMap<String, android.widget.TextView>()
+    private var selectedEffectId: String? = null
 
     init {
         addView(empty, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -58,6 +69,11 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
         content.addView(title)
         content.addView(subtitle)
         content.addView(context.sectionLabel("Stack · runs top to bottom"))
+        keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_prev, "Previous keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = false) } })
+        keyframeBar.addView(keyframeInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_next, "Next keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = true) } })
+        keyframeInfo.gravity = Gravity.CENTER
+        content.addView(keyframeBar)
         content.addView(stackEmpty)
         content.addView(stackBox)
         content.addView(context.sectionLabel("Add effect"))
@@ -103,15 +119,55 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
             rebuildCards(target.id, effects)
         }
         stackEmpty.visibility = if (effects.isEmpty()) View.VISIBLE else View.GONE
+        val local = (positionUs - target.startUs).coerceIn(0, target.durationUs)
+        val inside = positionUs >= target.startUs && positionUs <= target.endUs
+        val kfCount = target.keyframeTimes().size
+        keyframeBar.visibility = if (effects.isEmpty()) View.GONE else View.VISIBLE
+        keyframeInfo.text = when {
+            !inside -> "Playhead is outside this clip"
+            kfCount == 0 -> "Tap ◇ next to a setting to keyframe it"
+            else -> "$kfCount keyframe time${if (kfCount == 1) "" else "s"} · ◀ ▶ to jump"
+        }
         effects.forEach { e ->
             e.type.params.forEach { spec ->
                 paramRows["${e.id}/${spec.key}"]?.let { row ->
-                    val v = e.param(spec.key)
+                    val property = e.property(spec.key)
+                    val v = property.valueAt(local)
                     row.setValue(v)
-                    row.setHighlighted(v != spec.default)
+                    row.setHighlighted(v != spec.default || property.isAnimated)
+                    row.setKeyframeState(
+                        when {
+                            !spec.animatable -> PropertyRowView.KeyframeState.HIDDEN
+                            property.keyframeNear(local) != null -> PropertyRowView.KeyframeState.ON_KEYFRAME
+                            property.isAnimated -> PropertyRowView.KeyframeState.ANIMATED
+                            else -> PropertyRowView.KeyframeState.STATIC
+                        },
+                    )
                 }
                 mirrorGroups["${e.id}/${spec.key}"]?.selectIndex(e.param(spec.key).toInt())
             }
+        }
+        styleCards(effects)
+    }
+
+    private fun selectEffect(effectId: String) {
+        selectedEffectId = effectId
+        targetId?.let { id -> vm.project?.clip(id)?.effectsOrNull?.let(::styleCards) }
+    }
+
+    /** Selected card: cyan outline and title; animated cards show an amber title. */
+    private fun styleCards(effects: List<Effect>) {
+        effects.forEach { e ->
+            val card = cards[e.id] ?: return@forEach
+            val selected = e.id == selectedEffectId
+            (card.background as? GradientDrawable)?.setStroke(dp(if (selected) 2 else 1), if (selected) VvfxColors.CYAN else VvfxColors.BORDER)
+            cardTitles[e.id]?.setTextColor(
+                when {
+                    selected -> VvfxColors.CYAN
+                    e.isAnimated -> VvfxColors.KEYFRAME
+                    else -> VvfxColors.TEXT_PRIMARY
+                },
+            )
         }
     }
 
@@ -119,6 +175,9 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
         stackBox.removeAllViews()
         paramRows.clear()
         mirrorGroups.clear()
+        cards.clear()
+        cardTitles.clear()
+        if (effects.none { it.id == selectedEffectId }) selectedEffectId = effects.lastOrNull()?.id
         effects.forEachIndexed { index, effect -> stackBox.addView(card(clipId, effect, index, effects.size)) }
     }
 
@@ -131,9 +190,14 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
             }
             setPadding(dp(12), dp(4), dp(4), dp(8))
             alpha = if (effect.enabled) 1f else 0.6f
+            isClickable = true
+            setOnClickListener { selectEffect(effect.id) }
         }
+        cards[effect.id] = card
         val head = context.horizontal()
         val name = context.bodyText("${index + 1}. ${effect.type.label}", VvfxColors.TEXT_PRIMARY)
+        cardTitles[effect.id] = name
+        name.setOnClickListener { selectEffect(effect.id) }
         head.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         head.addView(
             MaterialSwitch(context).apply {
@@ -142,10 +206,10 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
                 setOnCheckedChangeListener { _, _ -> vm.toggleEffect(clipId, effect.id) }
             },
         )
-        val up = context.iconButton(UiR.drawable.ic_keyframe_prev, "Move ${effect.type.label} up") { vm.moveEffect(clipId, effect.id, -1) }
-            .apply { rotation = 90f; isEnabled = index > 0; alpha = if (index > 0) 1f else 0.35f }
-        val down = context.iconButton(UiR.drawable.ic_keyframe_next, "Move ${effect.type.label} down") { vm.moveEffect(clipId, effect.id, 1) }
-            .apply { rotation = 90f; isEnabled = index < count - 1; alpha = if (index < count - 1) 1f else 0.35f }
+        val up = context.iconButton(UiR.drawable.ic_chevron_up, "Move ${effect.type.label} up") { vm.moveEffect(clipId, effect.id, -1) }
+            .apply { isEnabled = index > 0; alpha = if (index > 0) 1f else 0.3f }
+        val down = context.iconButton(UiR.drawable.ic_chevron_down, "Move ${effect.type.label} down") { vm.moveEffect(clipId, effect.id, 1) }
+            .apply { isEnabled = index < count - 1; alpha = if (index < count - 1) 1f else 0.3f }
         head.addView(up)
         head.addView(down)
         head.addView(context.iconButton(UiR.drawable.ic_reset, "Reset ${effect.type.label}") { vm.resetEffect(clipId, effect.id) })
@@ -170,9 +234,19 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
             return group
         }
         val row = context.propertyRow(spec.label, spec.min, spec.max, spec.default, spec.steps, format = { formatParam(spec, it) }) { v, f ->
+            selectedEffectId = effect.id
             vm.setEffectParam(clipId, effect.id, spec.key, v, f)
         }
-        row.setKeyframeState(PropertyRowView.KeyframeState.HIDDEN)
+        if (spec.animatable) {
+            row.setKeyframeState(PropertyRowView.KeyframeState.STATIC)
+            row.onKeyframeClick = {
+                selectEffect(effect.id)
+                vm.toggleEffectKeyframe(clipId, effect.id, spec.key)
+            }
+            row.onKeyframeLongClick = { vm.clearEffectKeyframes(clipId, effect.id, spec.key) }
+        } else {
+            row.setKeyframeState(PropertyRowView.KeyframeState.HIDDEN)
+        }
         paramRows["${effect.id}/${spec.key}"] = row
         return row
     }

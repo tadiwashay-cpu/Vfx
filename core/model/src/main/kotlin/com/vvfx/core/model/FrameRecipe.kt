@@ -5,6 +5,8 @@ data class TextDraw(
     val clip: TextClip,
     val transform: TransformValues,
     val animation: TextFrameState,
+    /** World transforms across the shutter when the layer has motion blur and the text moves; else empty. */
+    val motionSamples: List<TransformValues> = emptyList(),
 )
 
 /** A video on an overlay layer, resolved for one frame. Drawn over the main video in layer order. */
@@ -22,6 +24,8 @@ data class OverlayDraw(
     val blend: BlendMode,
     val grade: ColorGrade,
     val effects: List<Effect>,
+    /** World transforms across the shutter when the layer has motion blur and the clip moves; else empty. */
+    val motionSamples: List<TransformValues> = emptyList(),
 )
 
 /** Effects from an adjustment clip active at this frame. */
@@ -38,7 +42,12 @@ data class AdjustmentDraw(
 data class FrameRecipe(
     val timelineUs: Long,
     val clipId: String?,
+    /** Display size of the main clip's source (rotation applied), so effects stay inside its frame. 0 if unknown. */
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
     val transform: TransformValues = TransformValues.IDENTITY,
+    /** Main clip world transforms across the shutter when its layer has motion blur and it moves; else empty. */
+    val motionSamples: List<TransformValues> = emptyList(),
     /** Fade-to-black multiplier from the clip's fade in/out. */
     val fade: Float = 1f,
     val grade: ColorGrade = ColorGrade.IDENTITY,
@@ -77,13 +86,13 @@ object FrameRecipes {
         val adjustments = project.layers
             .filter { it.type == LayerType.EFFECT && !it.hidden }
             .mapNotNull { l -> (l.clipAt(timelineUs) as? EffectClip) }
-            .map { AdjustmentDraw(it.grade, EffectStack.active(it.effects)) }
+            .map { AdjustmentDraw(it.grade, EffectStack.resolve(it.effects, it.localTime(timelineUs))) }
             .filter { !it.grade.isIdentity || it.effects.isNotEmpty() }
         // Layers are listed top-first in the project, so overlays and text are drawn bottom-up.
         val overlays = project.layers.asReversed()
             .filter { it.type == LayerType.VIDEO && !it.isMain && !it.hidden }
-            .mapNotNull { l -> l.clipAt(timelineUs) as? MediaClip }
-            .map { c ->
+            .mapNotNull { l -> (l.clipAt(timelineUs) as? MediaClip)?.let { l to it } }
+            .map { (l, c) ->
                 val cl = c.localTime(timelineUs)
                 OverlayDraw(
                     clipId = c.id,
@@ -95,28 +104,37 @@ object FrameRecipes {
                     fade = fadeGain(cl, c.durationUs, c.fadeInUs, c.fadeOutUs),
                     blend = c.blendMode,
                     grade = c.grade,
-                    effects = EffectStack.active(c.effects),
+                    effects = EffectStack.resolve(c.effects, cl),
+                    motionSamples = if (l.motionBlur) MotionBlur.transformSamples(project, c, timelineUs) else emptyList(),
                 )
             }
             .filter { it.transform.opacity * it.fade > 0f && it.transform.scale > 0f }
         val texts = project.layers.asReversed()
             .filter { it.type == LayerType.TEXT && !it.hidden }
-            .mapNotNull { l -> l.clipAt(timelineUs) as? TextClip }
-            .map { t ->
+            .mapNotNull { l -> (l.clipAt(timelineUs) as? TextClip)?.let { l to it } }
+            .map { (l, t) ->
                 val tl = t.localTime(timelineUs)
-                TextDraw(t, Parenting.world(project, t, timelineUs), TextAnimator.evaluate(t, tl))
+                TextDraw(
+                    t,
+                    Parenting.world(project, t, timelineUs),
+                    TextAnimator.evaluate(t, tl),
+                    motionSamples = if (l.motionBlur) MotionBlur.transformSamples(project, t, timelineUs) else emptyList(),
+                )
             }
         return FrameRecipe(
             timelineUs = timelineUs,
             clipId = clip?.id,
+            sourceWidth = clip?.width ?: 0,
+            sourceHeight = clip?.height ?: 0,
             transform = clip?.let { Parenting.world(project, it, it.startUs + local) } ?: TransformValues.IDENTITY,
+            motionSamples = if (clip != null && project.mainLayer.motionBlur) MotionBlur.transformSamples(project, clip, timelineUs) else emptyList(),
             fade = when {
                 hiddenMain -> 0f
                 clip == null -> 1f
                 else -> fadeGain(local, clip.durationUs, clip.fadeInUs, clip.fadeOutUs)
             },
             grade = clip?.grade ?: ColorGrade.IDENTITY,
-            effects = clip?.effects?.let(EffectStack::active) ?: emptyList(),
+            effects = clip?.let { EffectStack.resolve(it.effects, local) } ?: emptyList(),
             overlays = overlays,
             adjustments = adjustments,
             texts = texts,

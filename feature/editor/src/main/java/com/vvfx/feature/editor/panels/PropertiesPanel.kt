@@ -14,6 +14,7 @@ import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.FontStyle
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.MotionBlurSettings
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.parentIdOrNull
@@ -103,11 +104,43 @@ class PropertiesPanel(
         val (row, group) = context.chipRow(canvases.map { it.label }, 0) { vm.setCanvas(canvases[it]) }
         content.addView(row)
         updaters += { s, _, _ -> s.project?.let { group.selectIndex(canvases.indexOf(it.canvas)) } }
+        motionBlurSection()
         bookmarkSection()
         content.addView(
             context.bodyText("Tap a clip on the timeline to edit it. Long-press a clip to move it, drag its handles to trim, pinch the timeline to zoom.")
                 .withMargins(top = dp(14)),
         )
+    }
+
+    /** Shutter settings shared by every layer whose motion blur switch is on. */
+    private fun motionBlurSection() {
+        content.addView(context.sectionLabel("Motion blur"))
+        val angle = context.propertyRow("Shutter angle", 0f, MotionBlurSettings.MAX_ANGLE, 180f, format = { "%.0f°".format(it) }) { v, f ->
+            vm.setMotionBlur(f) { it.copy(shutterAngle = v) }
+        }
+        val phase = context.propertyRow("Shutter phase", MotionBlurSettings.MIN_PHASE, MotionBlurSettings.MAX_PHASE, -90f, format = { "%.0f°".format(it) }) { v, f ->
+            vm.setMotionBlur(f) { it.copy(shutterPhase = v) }
+        }
+        val samplesSteps = MotionBlurSettings.MAX_SAMPLES - MotionBlurSettings.MIN_SAMPLES + 1
+        val samples = context.propertyRow(
+            "Samples",
+            MotionBlurSettings.MIN_SAMPLES.toFloat(),
+            MotionBlurSettings.MAX_SAMPLES.toFloat(),
+            8f,
+            steps = samplesSteps,
+            format = { "%.0f".format(it) },
+        ) { v, f -> vm.setMotionBlur(f) { it.copy(samples = v.toInt()) } }
+        content.addView(angle)
+        content.addView(phase)
+        content.addView(samples)
+        content.addView(context.bodyText("Turn motion blur on per layer with the blur switch next to its eye. Moving layers are drawn across the shutter and averaged."))
+        updaters += { s, _, _ ->
+            s.project?.motionBlur?.let { mb ->
+                angle.setValue(mb.shutterAngle)
+                phase.setValue(mb.shutterPhase)
+                samples.setValue(mb.samples.toFloat())
+            }
+        }
     }
 
     private fun bookmarkSection() {

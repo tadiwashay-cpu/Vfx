@@ -15,11 +15,13 @@ import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.ExportPreset
 import com.vvfx.core.model.ExportProgress
+import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.History
 import com.vvfx.core.model.Ids
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MIN_CLIP_US
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.MotionBlurSettings
 import com.vvfx.core.model.BookmarkColors
 import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectStack
@@ -28,6 +30,7 @@ import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.effectsOrNull
+import com.vvfx.core.model.keyframeTimes
 import com.vvfx.core.model.transformOrNull
 import com.vvfx.core.model.withTransform
 import com.vvfx.core.model.Project
@@ -79,6 +82,8 @@ data class EditorState(
     val canRedo: Boolean = false,
     val notFound: Boolean = false,
     val busy: Boolean = false,
+    /** Transform mode: dragging on the preview moves, scales and rotates the selected clip. Off, touches only select. */
+    val transformMode: Boolean = false,
 ) {
     val selectedClip: Clip? get() = selectedClipId?.let { project?.clip(it) }
 }
@@ -231,7 +236,22 @@ class EditorViewModel @Inject constructor(
         _state.update { it.copy(selectedClipId = clipId) }
     }
 
-    fun openPanel(kind: PanelKind) = _state.update { it.copy(panel = kind) }
+    /**
+     * Opens a bottom-half panel. The Effects and Color panels edit the selection or the video under
+     * the playhead; that video is selected so it is clear what is being edited.
+     */
+    fun openPanel(kind: PanelKind) {
+        if ((kind == PanelKind.EFFECTS || kind == PanelKind.COLOR) && _state.value.selectedClipId == null) {
+            gradeTarget()?.let { select(it.id) }
+        }
+        _state.update { it.copy(panel = kind) }
+    }
+
+    fun toggleTransformMode() {
+        val on = !_state.value.transformMode
+        _state.update { it.copy(transformMode = on) }
+        _messages.tryEmit(if (on) "Transform on: drag the selected clip in the preview to move it, pinch to scale and rotate" else "Transform off: the preview only selects")
+    }
 
     fun closePanel() = _state.update { it.copy(panel = null) }
 
@@ -453,6 +473,25 @@ class EditorViewModel @Inject constructor(
         TimelineEditor.updateLayer(p, layerId) { l -> if (l.type == LayerType.AUDIO) l.copy(muted = !l.muted) else l.copy(hidden = !l.hidden) }
     }
 
+    fun toggleMotionBlur(layerId: String) {
+        val on = project?.layer(layerId)?.motionBlur?.not() ?: return
+        edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(motionBlur = on) } }
+        _messages.tryEmit(if (on) "Motion blur on: moving clips on this layer blur along their path" else "Motion blur off")
+    }
+
+    fun setMotionBlur(final: Boolean, block: (MotionBlurSettings) -> MotionBlurSettings) =
+        edit(final) { it.copy(motionBlur = block(it.motionBlur)) }
+
+    /** Cycles the layer's frame blending: Off, Frame mix, Pixel motion. */
+    fun cycleFrameBlend(layerId: String) {
+        val current = project?.layer(layerId)?.frameBlend ?: return
+        val next = FrameBlend.entries[(current.ordinal + 1) % FrameBlend.entries.size]
+        edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(frameBlend = next) } }
+        _messages.tryEmit(
+            if (next == FrameBlend.OFF) "Frame blending off" else "Frame blending: ${next.label}. It applies to clips played at a changed speed (speed control comes next)",
+        )
+    }
+
     fun setLayerExpanded(layerId: String, expanded: Boolean) = edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(expanded = expanded) } }
 
     fun setLayerLocked(layerId: String, locked: Boolean) = edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(locked = locked) } }
@@ -535,7 +574,12 @@ class EditorViewModel @Inject constructor(
 
     fun setEasing(clipId: String, easing: Easing) = editClip(clipId) { c ->
         val local = localTime(c)
-        mapTransform(c) { t -> t.map { if (it.keyframeNear(local) != null) it.setEasing(local, easing) else it } }
+        val withTransform = mapTransform(c) { t -> t.map { if (it.keyframeNear(local) != null) it.setEasing(local, easing) else it } }
+        when (withTransform) {
+            is MediaClip -> withTransform.copy(effects = EffectStack.setEasing(withTransform.effects, local, easing))
+            is EffectClip -> withTransform.copy(effects = EffectStack.setEasing(withTransform.effects, local, easing))
+            else -> withTransform
+        }
     }
 
     fun resetTransform(clipId: String) = editClip(clipId) { c -> mapTransform(c) { Transform() } }
@@ -564,7 +608,7 @@ class EditorViewModel @Inject constructor(
     /** Moves the playhead to the previous/next keyframe of the clip. */
     fun jumpKeyframe(clipId: String, forward: Boolean) {
         val c = project?.clip(clipId) ?: return
-        val times = c.transformOrNull?.keyframeTimes() ?: emptyList()
+        val times = c.keyframeTimes()
         val local = localTime(c)
         val t = if (forward) times.firstOrNull { it > local + 20_000 } else times.lastOrNull { it < local - 20_000 }
         t?.let { seekTo(c.startUs + it) }
@@ -650,11 +694,34 @@ class EditorViewModel @Inject constructor(
 
     fun moveEffect(clipId: String, effectId: String, delta: Int) = editEffects(clipId) { EffectStack.move(it, effectId, delta) }
 
-    fun setEffectParam(clipId: String, effectId: String, key: String, value: Float, final: Boolean) =
-        editEffects(clipId, final) { EffectStack.setParam(it, effectId, key, value) }
+    /** Sets an effect parameter at the playhead: keyframed parameters get a keyframe there. */
+    fun setEffectParam(clipId: String, effectId: String, key: String, value: Float, final: Boolean) {
+        val c = project?.clip(clipId) ?: return
+        val local = localTime(c)
+        editEffects(clipId, final) { EffectStack.setParamAt(it, effectId, key, value, local) }
+    }
 
-    fun resetEffect(clipId: String, effectId: String) =
-        editEffects(clipId) { s -> EffectStack.update(s, effectId) { it.copy(params = it.type.defaultParams()) } }
+    /** The diamond next to an effect parameter: adds a keyframe at the playhead or removes the one there. */
+    fun toggleEffectKeyframe(clipId: String, effectId: String, key: String) {
+        val c = project?.clip(clipId) ?: return
+        if (positionUs < c.startUs || positionUs > c.endUs) {
+            _messages.tryEmit("Move the playhead over ${c.displayName} to keyframe it")
+            return
+        }
+        pause()
+        val local = localTime(c)
+        editEffects(clipId) { EffectStack.toggleKeyframe(it, effectId, key, local) }
+    }
+
+    /** Stops animating a parameter: removes all its keyframes, keeping the value at the playhead. */
+    fun clearEffectKeyframes(clipId: String, effectId: String, key: String) {
+        val c = project?.clip(clipId) ?: return
+        val local = localTime(c)
+        editEffects(clipId) { EffectStack.clearKeyframes(it, effectId, key, local) }
+        _messages.tryEmit("Keyframes removed")
+    }
+
+    fun resetEffect(clipId: String, effectId: String) = editEffects(clipId) { EffectStack.reset(it, effectId) }
 
     // endregion
 

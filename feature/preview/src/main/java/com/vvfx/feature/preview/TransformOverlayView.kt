@@ -30,9 +30,11 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Draws the selection box of the selected visual clip over the preview and turns gestures into
- * transform edits: one finger moves, two fingers scale and rotate. Position snaps to the canvas
- * centre lines and rotation to right angles, with haptic ticks.
+ * Draws the selection box of the selected visual clip over the preview and, in transform mode,
+ * turns gestures into transform edits: one finger moves, two fingers scale and rotate. Position
+ * snaps to the canvas centre lines and rotation to right angles, with haptic ticks. With transform
+ * mode off, touches only select (so the picture never slides by accident) and the box is drawn
+ * without handles.
  *
  * Values are in canvas (world) space, so a clip parented to a null is shown and dragged where it
  * actually appears; the editor converts them back into the clip's own space. Nulls draw as a
@@ -52,6 +54,15 @@ class TransformOverlayView @JvmOverloads constructor(
     }
 
     var listener: Listener? = null
+
+    /** When false, the preview only selects: drags and pinches do not change the clip. */
+    var transformMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
 
     private var project: Project? = null
     private var positionUs = 0L
@@ -144,16 +155,19 @@ class TransformOverlayView @JvmOverloads constructor(
         canvas.translate(box[0], box[1])
         canvas.rotate(box[4])
         rect.set(-box[2] / 2, -box[3] / 2, box[2] / 2, box[3] / 2)
+        boxPaint.strokeWidth = if (transformMode) dp(1.5f) else dp(2f)
         canvas.drawRect(rect, boxPaint)
         if (t.clip is NullClip) {
             val arm = rect.width() / 2 + dp(8f)
             canvas.drawLine(-arm, 0f, arm, 0f, boxPaint)
             canvas.drawLine(0f, -arm, 0f, arm, boxPaint)
         }
-        val r = dp(4.5f)
-        for ((x, y) in listOf(rect.left to rect.top, rect.right to rect.top, rect.left to rect.bottom, rect.right to rect.bottom)) {
-            canvas.drawCircle(x, y, r, handlePaint)
-            canvas.drawCircle(x, y, r, handleStroke)
+        if (transformMode) {
+            val r = dp(4.5f)
+            for ((x, y) in listOf(rect.left to rect.top, rect.right to rect.top, rect.left to rect.bottom, rect.right to rect.bottom)) {
+                canvas.drawCircle(x, y, r, handlePaint)
+                canvas.drawCircle(x, y, r, handleStroke)
+            }
         }
         canvas.restore()
         drawParentLink(canvas, t.clip, box)
@@ -243,7 +257,7 @@ class TransformOverlayView @JvmOverloads constructor(
                 downY = e.y
                 moved = false
                 rotating = false
-                gestureClipId = target?.clip?.id
+                gestureClipId = if (transformMode) target?.clip?.id else null
                 if (target != null) {
                     startValues = target.values
                     liveValues = target.values

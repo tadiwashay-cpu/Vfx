@@ -26,6 +26,8 @@ class PropertyRowView @JvmOverloads constructor(
     /** Called while dragging (`final = false`) and once when the gesture ends (`final = true`). */
     var onChange: ((value: Float, final: Boolean) -> Unit)? = null
     var onKeyframeClick: (() -> Unit)? = null
+    /** Long-press on the diamond; used to remove all keyframes of the property. */
+    var onKeyframeLongClick: (() -> Unit)? = null
 
     private val label = TextView(context)
     private val slider = Slider(context)
@@ -56,6 +58,11 @@ class PropertyRowView @JvmOverloads constructor(
         keyframeButton.contentDescription = "Toggle keyframe"
         keyframeButton.setPadding(dp(8), dp(8), dp(8), dp(8))
         keyframeButton.setOnClickListener { onKeyframeClick?.invoke() }
+        keyframeButton.setOnLongClickListener {
+            val handler = onKeyframeLongClick ?: return@setOnLongClickListener false
+            handler()
+            true
+        }
         keyframeButton.pressScale()
         addView(keyframeButton, LayoutParams(dp(36), dp(36)))
         setKeyframeState(KeyframeState.HIDDEN)
@@ -121,6 +128,11 @@ class PropertyRowView @JvmOverloads constructor(
             else -> VvfxColors.TEXT_DISABLED
         }
         keyframeButton.imageTintList = android.content.res.ColorStateList.valueOf(tint)
+        keyframeButton.contentDescription = when (state) {
+            KeyframeState.ON_KEYFRAME -> "Remove keyframe"
+            KeyframeState.ANIMATED -> "Add keyframe (animated)"
+            else -> "Add keyframe"
+        }
     }
 
     override fun setEnabled(enabled: Boolean) {

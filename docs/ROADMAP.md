@@ -1,6 +1,20 @@
 # VVFX roadmap
 
-This is what comes next, roughly in order. Section 1 covers what the owner asked for after the first builds. Section 2 lists what is still open from the original VVFX plan.
+VVFX aims to bring the desktop compositor workflow (After Effects style) to phones and tablets one-to-one: the same concepts and controls, laid out and optimised for touch and mobile GPUs. Getting the editor right comes before adding more effects.
+
+## 0. Editor work in progress
+
+Done in this round: playhead at the screen centre; preview Transform mode; effects run on the clip's own frame; keyframes on effect settings; clearer selection; layer switches (graph, motion blur, frame blending, visibility); motion blur.
+
+Next, in this order:
+
+1. **Graph editor**: value and speed graphs with bezier keyframe handles, opened from a layer's graph switch.
+2. **Clip speed and frame blending**: constant speed per clip, then Frame mix and Pixel motion for the frame blending switch.
+3. **Precompose**: turn selected clips or layers into a compound clip that can be opened and edited, with its own transform, effects and motion blur.
+4. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
+5. **Tablets**: a landscape layout for large screens.
+
+Section 1 covers the effects the owner asked for after the first builds. Section 2 lists what is still open from the original VVFX plan.
 
 ## 1. Pro effect pack (native)
 
@@ -20,14 +34,12 @@ VVFX gets its own GPU versions of the effects those plugins are used for instead
 
 Groundwork these need:
 
-- **Keyframable effect parameters.** Today only transforms animate, and effect parameters are static.
 - **A transition model on the timeline.** Clips have to overlap at cuts and the renderer needs both frames.
 - **The curve editor from section 2**, for curves in Looks.
 - **A bundled-LUT loader.** Built-in LUTs are generated in code today. Shipped `.cube` files would live in `feature/effects/src/main/assets/luts/`.
 
 ## 2. Still open from the original plan
 
-- Keyframe curve editor: a graph view of the easing between keyframes.
 - Colour scopes (waveform, vectorscope, histogram) in the Color panel.
 - The Outfit font across the UI. It is free on Google Fonts under the SIL OFL, and the `.ttf` files go in `core/ui/src/main/res/font/`.
 - Blur behind bottom sheets. This needs `RenderEffect` on Android 12 and later; older versions get a dim instead.
