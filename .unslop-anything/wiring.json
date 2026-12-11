@@ -1,0 +1,720 @@
+{
+  "version": 1,
+  "targets": [
+    "app/src/main",
+    "feature/editor/src/main",
+    "feature/export/src/main",
+    "core/ui/src/main",
+    "feature/timeline/src/main"
+  ],
+  "items": [
+    {
+      "kind": "file",
+      "value": "app/src/main/AndroidManifest.xml",
+      "file": "app/src/main/AndroidManifest.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/VvfxApp.kt",
+      "file": "app/src/main/java/com/vvfx/VvfxApp.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/home/AspectTileView.kt",
+      "file": "app/src/main/java/com/vvfx/home/AspectTileView.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/home/HomeActivity.kt",
+      "file": "app/src/main/java/com/vvfx/home/HomeActivity.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/home/HomeViewModel.kt",
+      "file": "app/src/main/java/com/vvfx/home/HomeViewModel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/home/NewProjectSheet.kt",
+      "file": "app/src/main/java/com/vvfx/home/NewProjectSheet.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/home/ProjectAdapter.kt",
+      "file": "app/src/main/java/com/vvfx/home/ProjectAdapter.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/java/com/vvfx/home/ProjectThumbnails.kt",
+      "file": "app/src/main/java/com/vvfx/home/ProjectThumbnails.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/home_badge_bg.xml",
+      "file": "app/src/main/res/drawable/home_badge_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/home_grabber_bg.xml",
+      "file": "app/src/main/res/drawable/home_grabber_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/home_new_project_bg.xml",
+      "file": "app/src/main/res/drawable/home_new_project_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/home_plus_bg.xml",
+      "file": "app/src/main/res/drawable/home_plus_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/home_poster_bg.xml",
+      "file": "app/src/main/res/drawable/home_poster_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/ic_launcher_foreground.xml",
+      "file": "app/src/main/res/drawable/ic_launcher_foreground.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/drawable/ic_launcher_monochrome.xml",
+      "file": "app/src/main/res/drawable/ic_launcher_monochrome.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/layout/activity_home.xml",
+      "file": "app/src/main/res/layout/activity_home.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/layout/item_project.xml",
+      "file": "app/src/main/res/layout/item_project.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/layout/sheet_new_project.xml",
+      "file": "app/src/main/res/layout/sheet_new_project.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+      "file": "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+      "file": "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "app/src/main/res/values/strings.xml",
+      "file": "app/src/main/res/values/strings.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/AndroidManifest.xml",
+      "file": "feature/editor/src/main/AndroidManifest.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/EditorActivity.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/EditorActivity.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/EditorViewModel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/EditorViewModel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/EditorVisuals.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/EditorVisuals.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/MediaProbe.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/MediaProbe.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/PresetLog.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/PresetLog.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/graph/GraphEditorView.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/graph/GraphEditorView.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/AudioPanel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/AudioPanel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/ColorPanel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/ColorPanel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/EffectsPanel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/EffectsPanel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/GraphPanel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/GraphPanel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/MixerPanel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/MixerPanel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/PanelKit.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/PanelKit.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/PropertiesPanel.kt",
+      "file": "feature/editor/src/main/java/com/vvfx/feature/editor/panels/PropertiesPanel.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/editor/src/main/res/layout/vvfx_activity_editor.xml",
+      "file": "feature/editor/src/main/res/layout/vvfx_activity_editor.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/export/src/main/java/com/vvfx/feature/export/ExportEngine.kt",
+      "file": "feature/export/src/main/java/com/vvfx/feature/export/ExportEngine.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/export/src/main/java/com/vvfx/feature/export/ExportSheet.kt",
+      "file": "feature/export/src/main/java/com/vvfx/feature/export/ExportSheet.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/export/src/main/res/layout/vvfx_sheet_export.xml",
+      "file": "feature/export/src/main/res/layout/vvfx_sheet_export.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/AndroidManifest.xml",
+      "file": "core/ui/src/main/AndroidManifest.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/java/com/vvfx/core/ui/DragHandleView.kt",
+      "file": "core/ui/src/main/java/com/vvfx/core/ui/DragHandleView.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/java/com/vvfx/core/ui/PropertyRowView.kt",
+      "file": "core/ui/src/main/java/com/vvfx/core/ui/PropertyRowView.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/java/com/vvfx/core/ui/SquircleToolButton.kt",
+      "file": "core/ui/src/main/java/com/vvfx/core/ui/SquircleToolButton.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/java/com/vvfx/core/ui/VvfxUi.kt",
+      "file": "core/ui/src/main/java/com/vvfx/core/ui/VvfxUi.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/color/vvfx_chip_bg.xml",
+      "file": "core/ui/src/main/res/color/vvfx_chip_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/color/vvfx_chip_stroke.xml",
+      "file": "core/ui/src/main/res/color/vvfx_chip_stroke.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/color/vvfx_chip_text.xml",
+      "file": "core/ui/src/main/res/color/vvfx_chip_text.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/color/vvfx_icon_tint.xml",
+      "file": "core/ui/src/main/res/color/vvfx_icon_tint.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_add.xml",
+      "file": "core/ui/src/main/res/drawable/ic_add.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_adjust.xml",
+      "file": "core/ui/src/main/res/drawable/ic_adjust.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_audio.xml",
+      "file": "core/ui/src/main/res/drawable/ic_audio.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_back.xml",
+      "file": "core/ui/src/main/res/drawable/ic_back.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_bookmark.xml",
+      "file": "core/ui/src/main/res/drawable/ic_bookmark.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_check.xml",
+      "file": "core/ui/src/main/res/drawable/ic_check.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_chevron_down.xml",
+      "file": "core/ui/src/main/res/drawable/ic_chevron_down.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_chevron_up.xml",
+      "file": "core/ui/src/main/res/drawable/ic_chevron_up.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_close.xml",
+      "file": "core/ui/src/main/res/drawable/ic_close.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_color.xml",
+      "file": "core/ui/src/main/res/drawable/ic_color.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_curve.xml",
+      "file": "core/ui/src/main/res/drawable/ic_curve.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_delete.xml",
+      "file": "core/ui/src/main/res/drawable/ic_delete.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_duplicate.xml",
+      "file": "core/ui/src/main/res/drawable/ic_duplicate.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_edit.xml",
+      "file": "core/ui/src/main/res/drawable/ic_edit.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_effect.xml",
+      "file": "core/ui/src/main/res/drawable/ic_effect.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_export.xml",
+      "file": "core/ui/src/main/res/drawable/ic_export.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_extract_audio.xml",
+      "file": "core/ui/src/main/res/drawable/ic_extract_audio.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_eye.xml",
+      "file": "core/ui/src/main/res/drawable/ic_eye.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_eye_off.xml",
+      "file": "core/ui/src/main/res/drawable/ic_eye_off.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_fade.xml",
+      "file": "core/ui/src/main/res/drawable/ic_fade.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_film.xml",
+      "file": "core/ui/src/main/res/drawable/ic_film.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_folder.xml",
+      "file": "core/ui/src/main/res/drawable/ic_folder.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_frame_blend.xml",
+      "file": "core/ui/src/main/res/drawable/ic_frame_blend.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_frame_blend_motion.xml",
+      "file": "core/ui/src/main/res/drawable/ic_frame_blend_motion.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_graph.xml",
+      "file": "core/ui/src/main/res/drawable/ic_graph.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_keyframe.xml",
+      "file": "core/ui/src/main/res/drawable/ic_keyframe.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_keyframe_filled.xml",
+      "file": "core/ui/src/main/res/drawable/ic_keyframe_filled.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_keyframe_next.xml",
+      "file": "core/ui/src/main/res/drawable/ic_keyframe_next.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_keyframe_prev.xml",
+      "file": "core/ui/src/main/res/drawable/ic_keyframe_prev.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_layers.xml",
+      "file": "core/ui/src/main/res/drawable/ic_layers.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_lock.xml",
+      "file": "core/ui/src/main/res/drawable/ic_lock.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_lock_open.xml",
+      "file": "core/ui/src/main/res/drawable/ic_lock_open.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_lut.xml",
+      "file": "core/ui/src/main/res/drawable/ic_lut.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_magnet.xml",
+      "file": "core/ui/src/main/res/drawable/ic_magnet.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_mixer.xml",
+      "file": "core/ui/src/main/res/drawable/ic_mixer.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_more.xml",
+      "file": "core/ui/src/main/res/drawable/ic_more.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_motion_blur.xml",
+      "file": "core/ui/src/main/res/drawable/ic_motion_blur.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_mute.xml",
+      "file": "core/ui/src/main/res/drawable/ic_mute.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_null.xml",
+      "file": "core/ui/src/main/res/drawable/ic_null.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_overlay.xml",
+      "file": "core/ui/src/main/res/drawable/ic_overlay.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_pause.xml",
+      "file": "core/ui/src/main/res/drawable/ic_pause.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_play.xml",
+      "file": "core/ui/src/main/res/drawable/ic_play.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_precomp.xml",
+      "file": "core/ui/src/main/res/drawable/ic_precomp.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_redo.xml",
+      "file": "core/ui/src/main/res/drawable/ic_redo.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_reset.xml",
+      "file": "core/ui/src/main/res/drawable/ic_reset.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_select.xml",
+      "file": "core/ui/src/main/res/drawable/ic_select.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_share.xml",
+      "file": "core/ui/src/main/res/drawable/ic_share.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_skip_end.xml",
+      "file": "core/ui/src/main/res/drawable/ic_skip_end.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_skip_start.xml",
+      "file": "core/ui/src/main/res/drawable/ic_skip_start.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_split.xml",
+      "file": "core/ui/src/main/res/drawable/ic_split.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_text.xml",
+      "file": "core/ui/src/main/res/drawable/ic_text.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_timeline.xml",
+      "file": "core/ui/src/main/res/drawable/ic_timeline.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_transform.xml",
+      "file": "core/ui/src/main/res/drawable/ic_transform.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_undo.xml",
+      "file": "core/ui/src/main/res/drawable/ic_undo.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_video.xml",
+      "file": "core/ui/src/main/res/drawable/ic_video.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/ic_volume.xml",
+      "file": "core/ui/src/main/res/drawable/ic_volume.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/vvfx_field_bg.xml",
+      "file": "core/ui/src/main/res/drawable/vvfx_field_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/vvfx_panel_bg.xml",
+      "file": "core/ui/src/main/res/drawable/vvfx_panel_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/vvfx_sheet_bg.xml",
+      "file": "core/ui/src/main/res/drawable/vvfx_sheet_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/drawable/vvfx_tile_bg.xml",
+      "file": "core/ui/src/main/res/drawable/vvfx_tile_bg.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/values/colors.xml",
+      "file": "core/ui/src/main/res/values/colors.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/values/dimens.xml",
+      "file": "core/ui/src/main/res/values/dimens.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/values/styles.xml",
+      "file": "core/ui/src/main/res/values/styles.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/values/themes.xml",
+      "file": "core/ui/src/main/res/values/themes.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "core/ui/src/main/res/values-v31/themes.xml",
+      "file": "core/ui/src/main/res/values-v31/themes.xml",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/timeline/src/main/java/com/vvfx/feature/timeline/LayerSwitch.kt",
+      "file": "feature/timeline/src/main/java/com/vvfx/feature/timeline/LayerSwitch.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/timeline/src/main/java/com/vvfx/feature/timeline/PlayheadView.kt",
+      "file": "feature/timeline/src/main/java/com/vvfx/feature/timeline/PlayheadView.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/timeline/src/main/java/com/vvfx/feature/timeline/ThumbnailCache.kt",
+      "file": "feature/timeline/src/main/java/com/vvfx/feature/timeline/ThumbnailCache.kt",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "feature/timeline/src/main/java/com/vvfx/feature/timeline/TimelineView.kt",
+      "file": "feature/timeline/src/main/java/com/vvfx/feature/timeline/TimelineView.kt",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "action MotionEvent.ACTION_CANCEL",
+      "line": 1186,
+      "file": "feature/timeline/src/main/java/com/vvfx/feature/timeline/TimelineView.kt"
+    }
+  ]
+}
