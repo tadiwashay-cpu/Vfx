@@ -11,8 +11,13 @@ Next, in this order:
 1. **Clip speed and frame blending**: constant speed per clip, then Frame mix and Pixel motion for the frame blending switch.
 2. **Precompose**: turn selected clips or layers into a compound clip that can be opened and edited, with its own transform, effects and motion blur.
 3. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
-4. **Tablets**: a landscape layout for large screens.
-5. **Graph editor extras**: several properties overlaid at once, box-select of keyframes, and separate position X/Y versus a combined motion path.
+4. **Smooth preview on weak phones**: the preview drops to a lower resolution while playing or scrubbing and goes back to full when it stops, with a badge showing the resolution in use (for example "Auto · 50%"). It renders only the pixels the screen shows, and heavy effects are prepared off the playback path so the preview keeps responding.
+5. **Keyframe drag-past and lock**: drag one or more keyframes past their neighbours to swap their order, and lock a keyframe so a drag can't move it.
+6. **After Effects preset import (.ffx)** and the **S_ look library**: see section 4.
+7. **Tablets**: a landscape layout for large screens.
+8. **Graph editor extras**: several properties overlaid at once, box-select of keyframes, and separate position X/Y versus a combined motion path.
+
+Later: Google sign-in, once there is an online feature behind it (project backup or a shared preset library).
 
 Section 1 covers the effects the owner asked for after the first builds. Section 2 lists what is still open from the original VVFX plan.
 
@@ -52,6 +57,13 @@ Groundwork these need:
 - Speed ramps and slow motion.
 - Still images on the timeline.
 - More than four overlay decoders at once.
+
+## 4. After Effects preset import and the S_ look library
+
+Added after reviewing the public feature list of another mobile editor in December 2026. Only the ideas were taken; VVFX writes its own code and nothing from that app is used.
+
+- **Preset import (.ffx).** An After Effects preset is a binary RIFX file listing effects by their match names, with parameter values and keyframes. VVFX reads it, applies the effects it has an equivalent for (with their values and keyframes, transform keyframes included), and shows a report of what was mapped, approximated or skipped. Import is from Presets or the Effects panel.
+- **The S_ look library.** Many presets use Sapphire effects, whose names start with `S_`. VVFX builds its own GPU versions of the looks they produce, under VVFX names, and the preset importer maps each `S_` name to its VVFX equivalent so those presets still load. First set, in this order: S_Glow and S_ZGlow, S_Sharpen, S_Tint and S_DuoTone, S_Grain, S_Vignette, S_EdgeDetect, S_HalfToneColor, S_WarpWaves and S_WarpPuddle, S_DistortBlur, S_JpegDamage, S_WipeLine and S_WipeCircle. Each is tuned against reference renders (see "Bringing plugin looks over"). No plugin code or files are used.
 
 ## Bringing plugin looks over (when ready)
 
