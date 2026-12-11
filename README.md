@@ -96,3 +96,7 @@ Checked in CI-like conditions, without a device:
 - All 17 GLSL fragment shaders, including the overlay placement and blend passes, pass `glslangValidator`.
 
 Not yet checked on a device or emulator: GL rendering output, overlay decoding and blending, playback and A/V sync, and export.
+
+## Roadmap
+
+What comes next, including the native pro effect pack and how to bring your own plugin looks over, is in [docs/ROADMAP.md](docs/ROADMAP.md).
