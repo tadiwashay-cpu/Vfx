@@ -4,18 +4,17 @@ VVFX aims to bring the desktop compositor workflow (After Effects style) to phon
 
 ## 0. Editor work in progress
 
-Done in this round: playhead at the screen centre; preview Transform mode; effects run on the clip's own frame; keyframes on effect settings; clearer selection; layer switches (graph, motion blur, frame blending, visibility); motion blur; the graph editor (value and speed graphs with bezier handles); constant clip speed with a Keep pitch choice, and frame blending (Frame mix and Pixel motion).
+Done in this round: playhead at the screen centre; preview Transform mode; effects run on the clip's own frame; keyframes on effect settings; clearer selection; layer switches (graph, motion blur, frame blending, visibility); motion blur; the graph editor (value and speed graphs with bezier handles); constant clip speed with a Keep pitch choice, and frame blending (Frame mix and Pixel motion); precompose into compound clips that open as their own timeline, with a path bar.
 
 Next, in this order:
 
-1. **Precompose**: turn selected clips or layers into a compound clip that can be opened and edited, with its own transform, effects and motion blur.
-2. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
-3. **Smooth preview on weak phones**: the preview drops to a lower resolution while playing or scrubbing and goes back to full when it stops, with a badge showing the resolution in use (for example "Auto · 50%"). It renders only the pixels the screen shows, and heavy effects are prepared off the playback path so the preview keeps responding.
-4. **Keyframe drag-past and lock**: drag one or more keyframes past their neighbours to swap their order, and lock a keyframe so a drag can't move it.
-5. **After Effects preset import (.ffx)** and the **S_ look library**: see section 4.
-6. **Tablets**: a landscape layout for large screens.
-7. **Graph editor extras**: several properties overlaid at once, box-select of keyframes, and separate position X/Y versus a combined motion path.
-8. **Speed extras**: time remapping (speed that changes over a clip, keyframed in the graph editor), reverse, and freeze frame.
+1. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
+2. **Smooth preview on weak phones**: the preview drops to a lower resolution while playing or scrubbing and goes back to full when it stops, with a badge showing the resolution in use (for example "Auto · 50%"). It renders only the pixels the screen shows, and heavy effects are prepared off the playback path so the preview keeps responding.
+3. **Keyframe drag-past and lock**: drag one or more keyframes past their neighbours to swap their order, and lock a keyframe so a drag can't move it.
+4. **After Effects preset import (.ffx)** and the **S_ look library**: see section 4.
+5. **Tablets**: a landscape layout for large screens.
+6. **Graph editor extras**: several properties overlaid at once, box-select of keyframes, and separate position X/Y versus a combined motion path.
+7. **Speed extras**: time remapping (speed that changes over a clip, keyframed in the graph editor), reverse, and freeze frame.
 
 Later: Google sign-in, once there is an online feature behind it (project backup or a shared preset library).
 

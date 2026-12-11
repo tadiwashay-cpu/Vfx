@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.FrameRecipes
+import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
@@ -114,7 +115,7 @@ class TransformOverlayView @JvmOverloads constructor(
         val clip = selectedClipId?.let(p::clip) ?: return null
         if (!clip.contains(positionUs)) return null
         return when (clip) {
-            is MediaClip, is TextClip, is NullClip -> Target(clip, Parenting.world(p, clip, positionUs))
+            is MediaClip, is TextClip, is NullClip, is CompClip -> Target(clip, Parenting.world(p, clip, positionUs))
             else -> null
         }
     }
@@ -141,6 +142,8 @@ class TransformOverlayView @JvmOverloads constructor(
                 val size = minOf(w, h) * NULL_BOX_FRACTION * values.scale
                 floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, size, size, values.rotationDeg)
             }
+            // A composition fills the canvas.
+            is CompClip -> floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, w * values.scale, h * values.scale, values.rotationDeg)
             else -> null
         }
     }
@@ -217,7 +220,8 @@ class TransformOverlayView @JvmOverloads constructor(
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val id = hitTest(e.x, e.y) ?: return false
-            if (project?.clip(id) is TextClip) listener?.onDoubleTapClip(id)
+            val clip = project?.clip(id)
+            if (clip is TextClip || clip is CompClip) listener?.onDoubleTapClip(id)
             return true
         }
     })
@@ -234,7 +238,7 @@ class TransformOverlayView @JvmOverloads constructor(
             val box = boxOf(clip, draw.transform) ?: continue
             if (boxContains(box, x, y)) return clip.id
         }
-        return p.mainClipAt(positionUs)?.id
+        return p.mainVisualAt(positionUs)?.id
     }
 
     /** Whether ([x], [y]) is inside a [boxOf] box (centre, size, clockwise rotation). */

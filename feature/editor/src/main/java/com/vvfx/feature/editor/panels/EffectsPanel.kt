@@ -14,6 +14,7 @@ import com.vvfx.core.model.Clip
 import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.EffectType
+import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.ParamSpec
 import com.vvfx.core.model.effectsOrNull
@@ -112,6 +113,7 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
         subtitle.text = when (target) {
             is EffectClip -> "Adjustment layer · affects everything below it"
             is MediaClip -> if (state.selectedClipId == target.id) "Video clip" else "Video at the playhead"
+            is CompClip -> if (state.selectedClipId == target.id) "Compound clip" else "Compound clip at the playhead"
             else -> ""
         }
         val key = effects.joinToString(";") { "${it.id}:${it.type}:${it.enabled}" } + "#" + effects.size

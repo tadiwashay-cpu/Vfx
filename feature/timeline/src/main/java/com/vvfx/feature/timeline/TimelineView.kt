@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.Bookmark
 import com.vvfx.core.model.Clip
+import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.Layer
@@ -38,6 +39,7 @@ import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TimelineEditor
 import com.vvfx.core.model.TrimEdge
+import com.vvfx.core.model.fades
 import com.vvfx.core.model.keyframeTimes
 import com.vvfx.core.ui.VvfxColors
 import com.vvfx.core.ui.VvfxEase
@@ -62,6 +64,9 @@ import com.vvfx.core.ui.R as UiR
  * - horizontal drag / fling: scrub; vertical drag: scroll layers
  * - pinch (simultaneous or one finger after the other): zoom the time axis around the playhead
  * - tap a clip: select it; tap empty space: clear the selection; tap the ruler: seek
+ * - double-tap a compound clip: open its composition
+ * - in select mode ([selectMode]), taps on clips and layer headers add them to or take them
+ *   out of a multiple selection instead; trimming and moving are off
  * - drag a trim handle of the selected clip: trim, with snapping and edge auto-scroll
  * - long-press a clip: pick it up and move it, across layers of the same type
  *
@@ -92,6 +97,12 @@ class TimelineView @JvmOverloads constructor(
         /** A bookmark flag is being dragged along the ruler; [final] on release. */
         fun onBookmarkMoved(bookmarkId: String, timeUs: Long, final: Boolean) {}
         fun onZoomChanged(pixelsPerSecond: Float) {}
+        /** A compound clip was double-tapped: open it. */
+        fun onOpenComp(clipId: String) {}
+        /** Select mode: a clip was tapped. */
+        fun onClipToggled(clipId: String) {}
+        /** Select mode: a layer header (outside its switches) was tapped. */
+        fun onLayerToggled(layerId: String) {}
     }
 
     var listener: Listener? = null
@@ -121,6 +132,17 @@ class TimelineView @JvmOverloads constructor(
     private var project: Project? = null
     private var layers: List<Layer> = emptyList()
     private var selectedClipId: String? = null
+    private var multiClipIds: Set<String> = emptySet()
+    private var multiLayerIds: Set<String> = emptySet()
+
+    /** Select mode: taps build a multiple selection (for precomposing) instead of selecting one clip. */
+    var selectMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     private var rowTops = FloatArray(0)
     private var contentHeight = 0f
     private var contentEndUs = 0L
@@ -260,9 +282,17 @@ class TimelineView @JvmOverloads constructor(
         this.project = project
         this.layers = project.layers
         this.selectedClipId = selectedClipId
-        contentEndUs = project.allClips.maxOfOrNull { it.endUs } ?: 0L
+        contentEndUs = maxOf(project.allClips.maxOfOrNull { it.endUs } ?: 0L, if (project.isCompView) project.durationUs else 0L)
         layoutRows()
         if (mode == Mode.NONE && positionUs > maxPositionUs(false)) positionUs = maxPositionUs(false)
+        invalidate()
+    }
+
+    /** The clips and whole layers picked in select mode, highlighted. */
+    fun setMultiSelection(clipIds: Set<String>, layerIds: Set<String>) {
+        if (clipIds == multiClipIds && layerIds == multiLayerIds) return
+        multiClipIds = clipIds
+        multiLayerIds = layerIds
         invalidate()
     }
 
@@ -384,12 +414,15 @@ class TimelineView @JvmOverloads constructor(
         }
     }
 
-    /** Darkens the area before zero so the start of the timeline is obvious. */
+    /** Darkens the area before zero (and past a composition's end) so its bounds are obvious. */
     private fun drawOutOfRange(c: Canvas) {
         val zeroX = xOf(0)
-        if (zeroX > headerWidth) {
-            fillPaint.color = VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.7f)
-            c.drawRect(headerWidth, rulerH, zeroX, height.toFloat(), fillPaint)
+        fillPaint.color = VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.7f)
+        if (zeroX > headerWidth) c.drawRect(headerWidth, rulerH, zeroX, height.toFloat(), fillPaint)
+        val p = project ?: return
+        if (p.isCompView) {
+            val endX = xOf(p.durationUs)
+            if (endX < width) c.drawRect(max(endX, headerWidth), rulerH, width.toFloat(), height.toFloat(), fillPaint)
         }
     }
 
@@ -414,7 +447,8 @@ class TimelineView @JvmOverloads constructor(
             }
             clipRect(i, clip, rect)
             if (rect.right < headerWidth || rect.left > width) continue
-            drawClip(c, layer, clip, rect, alpha, clip.id == selectedClipId)
+            val picked = selectMode && (clip.id in multiClipIds || layer.id in multiLayerIds)
+            drawClip(c, layer, clip, rect, alpha, if (selectMode) picked else clip.id == selectedClipId)
         }
     }
 
@@ -424,6 +458,7 @@ class TimelineView @JvmOverloads constructor(
         is TextClip -> VvfxColors.CLIP_TEXT to VvfxColors.CLIP_TEXT_EDGE
         is EffectClip -> VvfxColors.CLIP_EFFECT to VvfxColors.CLIP_EFFECT_EDGE
         is NullClip -> VvfxColors.CLIP_NULL to VvfxColors.CLIP_NULL_EDGE
+        is CompClip -> VvfxColors.CLIP_COMP to VvfxColors.CLIP_COMP_EDGE
     }
 
     private fun drawClip(c: Canvas, layer: Layer, clip: Clip, r: RectF, alpha: Float, selected: Boolean) {
@@ -448,6 +483,7 @@ class TimelineView @JvmOverloads constructor(
                 }
             }
             is AudioClip -> drawWaveform(c, clip.uri, clip.trimInUs, clip.speed, r, r.top + dp(14f), r.bottom, edge, a)
+            is CompClip -> drawCompStripes(c, r, edge, a)
             is TextClip, is EffectClip, is NullClip -> Unit
         }
         drawFades(c, clip, r)
@@ -470,7 +506,21 @@ class TimelineView @JvmOverloads constructor(
         rect.set(r)
         rect.inset(strokePaint.strokeWidth / 2, strokePaint.strokeWidth / 2)
         c.drawRoundRect(rect, radius, radius, strokePaint)
-        if (selected && !layer.locked) drawHandles(c, r)
+        if (selected && !layer.locked && !selectMode) drawHandles(c, r)
+    }
+
+    /** Thin bands at a compound clip's top and bottom, so it reads as a container of layers. */
+    private fun drawCompStripes(c: Canvas, r: RectF, edge: Int, alpha: Int) {
+        fillPaint.color = edge
+        fillPaint.alpha = (alpha * 0.22f).toInt()
+        val band = dp(3f)
+        val gap = dp(2f)
+        var y = r.bottom - band
+        repeat(2) {
+            c.drawRect(r.left, y, r.right, y + band * 0.6f, fillPaint)
+            y -= band + gap
+        }
+        fillPaint.alpha = 255
     }
 
     private fun drawThumbnails(c: Canvas, clip: MediaClip, r: RectF, top: Float, bottom: Float, alpha: Int) {
@@ -550,11 +600,7 @@ class TimelineView @JvmOverloads constructor(
     }
 
     private fun drawFades(c: Canvas, clip: Clip, r: RectF) {
-        val (fadeIn, fadeOut) = when (clip) {
-            is MediaClip -> clip.fadeInUs to clip.fadeOutUs
-            is AudioClip -> clip.fadeInUs to clip.fadeOutUs
-            else -> 0L to 0L
-        }
+        val (fadeIn, fadeOut) = clip.fades
         fillPaint.color = VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.45f)
         strokePaint.strokeWidth = dp(1f)
         strokePaint.color = VvfxColors.withAlpha(VvfxColors.TEXT_PRIMARY, 0.7f)
@@ -582,8 +628,14 @@ class TimelineView @JvmOverloads constructor(
 
     private fun drawLabel(c: Canvas, clip: Clip, r: RectF, selected: Boolean) {
         val pad = dp(6f)
-        val left = max(r.left, headerWidth) + pad + if (selected) handleW else 0f
-        val right = r.right - pad - if (selected) handleW else 0f
+        val handles = selected && !selectMode
+        var left = max(r.left, headerWidth) + pad + if (handles) handleW else 0f
+        val right = r.right - pad - if (handles) handleW else 0f
+        if (clip is CompClip && right - left > dp(30f)) {
+            // Compound clips lead with the precomp glyph.
+            drawIcon(c, UiR.drawable.ic_precomp, left + dp(6f), r.top + dp(10f), dp(12f), if (selected) VvfxColors.CYAN else VvfxColors.CLIP_COMP_EDGE)
+            left += dp(15f)
+        }
         val avail = right - left
         if (avail < dp(14f)) return
         val name = when (clip) {
@@ -596,7 +648,7 @@ class TimelineView @JvmOverloads constructor(
         if (count <= 0) return
         val shown = if (count < text.length) text.substring(0, max(1, count - 1)) + "…" else text
         val baseline = r.top + dp(14f)
-        if (clip is MediaClip || selected) {
+        if (clip is MediaClip || clip is CompClip || selected) {
             val tw = labelPaint.measureText(shown)
             fillPaint.color = if (selected) VvfxColors.CYAN else VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.55f)
             rect.set(left - dp(3f), r.top + dp(3f), left + tw + dp(3f), baseline + dp(4f))
@@ -902,7 +954,7 @@ class TimelineView @JvmOverloads constructor(
             val top = rowTop(i)
             val rh = rowHeight(layer)
             if (top + rh < rulerH || top > h) continue
-            val isSelected = i == selectedLayer
+            val isSelected = if (selectMode) layer.id in multiLayerIds else i == selectedLayer
             fillPaint.color = if (isSelected) VvfxColors.BG_ELEVATED else VvfxColors.BG_SURFACE
             rect.set(dp(4f), top, headerWidth - dp(4f), top + rh)
             c.drawRoundRect(rect, dp(6f), dp(6f), fillPaint)
@@ -1040,6 +1092,18 @@ class TimelineView @JvmOverloads constructor(
             return true
         }
 
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (selectMode || e.x < headerWidth || e.y < rulerH) return false
+            val row = rowIndexAt(e.y) ?: return false
+            val clip = layers[row].clips.firstOrNull { c ->
+                clipRect(row, c, rect)
+                e.x >= rect.left && e.x <= rect.right
+            } as? CompClip ?: return false
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            listener?.onOpenComp(clip.id)
+            return true
+        }
+
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
             if (scaleDetector.isInProgress) return true
             if (scrollAxis == 0) {
@@ -1174,7 +1238,11 @@ class TimelineView @JvmOverloads constructor(
             val collapsed = headerWidth < headerExpandedW * 0.6f
             val sw = if (collapsed) null else switchAt(row, x, y)
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            if (sw != null) listener?.onLayerSwitch(layer.id, sw) else listener?.onLayerHeaderTap(layer.id)
+            when {
+                sw != null -> listener?.onLayerSwitch(layer.id, sw)
+                selectMode -> listener?.onLayerToggled(layer.id)
+                else -> listener?.onLayerHeaderTap(layer.id)
+            }
             return
         }
         if (addButtonRect(dst)) {
@@ -1202,6 +1270,11 @@ class TimelineView @JvmOverloads constructor(
                 clipRect(row, c, rect)
                 x >= rect.left && x <= rect.right && y >= rect.top - dp(2f) && y <= rect.bottom + dp(2f)
             }
+            if (clip != null && selectMode) {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                listener?.onClipToggled(clip.id)
+                return
+            }
             if (clip != null) {
                 selectedClipId = clip.id
                 invalidate()
@@ -1209,6 +1282,7 @@ class TimelineView @JvmOverloads constructor(
                 return
             }
         }
+        if (selectMode) return
         if (selectedClipId != null) {
             selectedClipId = null
             invalidate()
@@ -1218,6 +1292,7 @@ class TimelineView @JvmOverloads constructor(
     }
 
     private fun tryStartTrim(x: Float, y: Float): Boolean {
+        if (selectMode) return false
         val id = selectedClipId ?: return false
         val row = layers.indexOfFirst { l -> l.clips.any { it.id == id } }
         if (row < 0 || layers[row].locked) return false
@@ -1246,7 +1321,7 @@ class TimelineView @JvmOverloads constructor(
     }
 
     private fun tryStartMove(x: Float, y: Float) {
-        if (x < headerWidth || y < rulerH) return
+        if (selectMode || x < headerWidth || y < rulerH) return
         val row = rowIndexAt(y) ?: return
         val layer = layers[row]
         if (layer.locked) return

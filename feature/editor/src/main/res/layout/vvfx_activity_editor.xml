@@ -134,6 +134,41 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Path bar: shown while a composition is open. Project > Precomp 1 > ... -->
+    <LinearLayout
+        android:id="@+id/compBar"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:background="@color/vvfx_bg_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/compBack"
+            style="@style/Widget.Vvfx.IconButton"
+            android:layout_width="40dp"
+            android:layout_height="36dp"
+            android:contentDescription="Close composition"
+            android:src="@drawable/ic_back" />
+
+        <HorizontalScrollView
+            android:id="@+id/compPathScroll"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/compPath"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+    </LinearLayout>
+
     <!-- Zone 3: timeline. Fills what the preview and the bottom zone leave. -->
     <FrameLayout
         android:id="@+id/timelineFrame"

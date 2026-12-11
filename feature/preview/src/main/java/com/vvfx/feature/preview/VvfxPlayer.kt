@@ -26,12 +26,14 @@ import androidx.media3.exoplayer.source.SilenceMediaSource
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.FrameRecipes
-import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.MainItem
+import com.vvfx.core.model.MainPlaylist
 import com.vvfx.core.model.PlaySegment
 import com.vvfx.core.model.PlaybackMap
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.Sound
 import com.vvfx.core.model.SoundItem
+import com.vvfx.core.model.SoundTrack
 import com.vvfx.core.model.fadeGain
 import com.vvfx.feature.audio.GainPan
 import com.vvfx.feature.audio.GainPanAudioProcessor
@@ -48,7 +50,11 @@ import kotlin.math.abs
  * - The main layer plays in one [ExoPlayer] as a gapless concatenation of trimmed clips, so the
  *   player position is the timeline position. The whole VVFX pipeline (transform, grade, LUT, node
  *   chain, adjustment layers, titles) runs as a single GL effect on its frames.
- * - Each audio layer has its own player (clips separated by silence) slaved to the main clock.
+ * - Where the picture is drawn by the renderer instead (compound clips, and a composition's time
+ *   past its main layer) the main player plays a bundled silent black clock video, so its clock
+ *   keeps running and the renderer gets frames to draw on.
+ * - Each sound track (a layer's sound, or a layer's sound inside compositions) has its own player
+ *   (clips separated by silence) slaved to the main clock.
  * - Volume, fades, mute/solo and pan are applied by [GainPanAudioProcessor]s that read the live
  *   project, so mixer moves are heard immediately without rebuilding anything.
  *
@@ -100,7 +106,7 @@ class VvfxPlayer(context: Context) {
     private var surfaceView: SurfaceView? = null
     private var released = false
 
-    private class LayerPlayer(val player: ExoPlayer) {
+    private class LayerPlayer(val player: ExoPlayer, @Volatile var track: SoundTrack) {
         lateinit var estimator: AudioTimeEstimator
         var signature: String? = null
         var lastDriftCheckMs = 0L
@@ -183,7 +189,7 @@ class VvfxPlayer(context: Context) {
 
     fun play() {
         val p = project ?: return
-        if (p.mainLayer.clips.isEmpty() || released) return
+        if (released || mainPlayer.mediaItemCount == 0 || p.durationUs <= 0) return
         if (livePositionUs >= p.durationUs - END_TOLERANCE_US) seekTo(0)
         playing = true
         _isPlaying.value = true
@@ -401,12 +407,13 @@ class VvfxPlayer(context: Context) {
         return GainPan(gain, main.pan)
     }
 
-    private fun layerGainPan(lp: LayerPlayer, layerId: String, processedUs: Long): GainPan {
+    private fun layerGainPan(lp: LayerPlayer, processedUs: Long): GainPan {
         val p = project ?: return SILENT
-        val layer = p.layer(layerId) ?: return SILENT
+        val track = lp.track
         val t = lp.map.toTimeline(lp.estimator.mediaUs(processedUs))
-        val clip = layer.clipAt(t)?.takeIf(Sound::isAudible) ?: return GainPan(0f, layer.pan)
-        return GainPan(Sound.gain(clip, clip.localTime(t)) * p.layerGain(layer), layer.pan)
+        val sound = track.clipAt(t) ?: return SILENT
+        val (gain, pan) = Sound.gainPan(p, track, sound, t)
+        return GainPan(gain, pan)
     }
 
     private fun renderersFactory(gainPan: (Long) -> GainPan) = object : DefaultRenderersFactory(appContext) {
@@ -434,24 +441,34 @@ class VvfxPlayer(context: Context) {
             .build()
 
     private fun mainSignatureOf(p: Project): String = buildString {
-        p.mainLayer.clips.sortedBy { it.startUs }.forEach { c ->
-            if (c is MediaClip) {
-                append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs)
-                append('|').append(c.speed).append('|').append(c.keepPitch).append(';')
+        MainPlaylist.items(p).forEach { item ->
+            when (item) {
+                is MainItem.Video -> item.clip.let { c ->
+                    append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs)
+                    append('|').append(c.speed).append('|').append(c.keepPitch).append(';')
+                }
+                is MainItem.Clock -> append("clock|").append(item.durationUs).append(';')
             }
         }
     }
 
     private fun rebuildMain(p: Project) {
-        val clips = p.mainLayer.clips.filterIsInstance<MediaClip>().sortedBy { it.startUs }
-        if (clips.isEmpty()) {
+        val items = MainPlaylist.items(p)
+        if (items.isEmpty()) {
             pause()
             mainPlayer.stop()
             mainPlayer.clearMediaItems()
             return
         }
         val builder = ConcatenatingMediaSource2.Builder().useDefaultMediaSourceFactory(appContext)
-        clips.forEach { c -> builder.add(clippedItem(c.uri, c.trimInUs, c.trimOutUs), maxOf(1L, (c.trimOutUs - c.trimInUs) / 1000)) }
+        items.forEach { item ->
+            when (item) {
+                is MainItem.Video -> item.clip.let { c ->
+                    builder.add(clippedItem(c.uri, c.trimInUs, c.trimOutUs), maxOf(1L, (c.trimOutUs - c.trimInUs) / 1000))
+                }
+                is MainItem.Clock -> builder.add(clippedItem(CLOCK_URI, 0, item.durationUs), maxOf(1L, item.durationUs / 1000))
+            }
+        }
         val live = livePositionUs.coerceIn(0, p.durationUs)
         val ms = mainMap.toMedia(live) / 1000
         seekTargetMediaUs = ms * 1000
@@ -463,19 +480,23 @@ class VvfxPlayer(context: Context) {
         if (playing) mainPlayer.play()
     }
 
-    /** One sound-only player per layer that carries sound outside the main layer (audio and overlay videos). */
+    /**
+     * One sound-only player per sound track: each layer with sound outside the main layer (audio
+     * and overlay videos), and each layer with sound inside the compositions compound clips show.
+     */
     private fun syncLayerPlayers(p: Project) {
-        val audioLayers = Sound.extraLayers(p)
-        val ids = audioLayers.map { it.id }.toSet()
+        val tracks = Sound.tracks(p)
+        val ids = tracks.map { it.id }.toSet()
         val stale = layerPlayers.keys.filter { it !in ids }
         stale.forEach { id -> layerPlayers.remove(id)?.player?.release() }
-        for (layer in audioLayers) {
-            val sig = Sound.signature(layer)
-            val existing = layerPlayers[layer.id]
+        for (track in tracks) {
+            val sig = Sound.signature(track)
+            val existing = layerPlayers[track.id]
+            existing?.track = track
             if (existing != null && existing.signature == sig) continue
-            val lp = existing ?: createLayerPlayer(layer.id).also { layerPlayers[layer.id] = it }
+            val lp = existing ?: createLayerPlayer(track).also { layerPlayers[track.id] = it }
             lp.signature = sig
-            val playlist = Sound.playlist(layer)
+            val playlist = Sound.playlist(track)
             val builder = ConcatenatingMediaSource2.Builder().useDefaultMediaSourceFactory(appContext)
             playlist.forEach { item ->
                 when (item) {
@@ -499,9 +520,9 @@ class VvfxPlayer(context: Context) {
         }
     }
 
-    private fun createLayerPlayer(layerId: String): LayerPlayer {
+    private fun createLayerPlayer(track: SoundTrack): LayerPlayer {
         var holder: LayerPlayer? = null
-        val player = ExoPlayer.Builder(appContext, renderersFactory { processed -> holder?.let { layerGainPan(it, layerId, processed) } ?: SILENT })
+        val player = ExoPlayer.Builder(appContext, renderersFactory { processed -> holder?.let { layerGainPan(it, processed) } ?: SILENT })
             .setSeekParameters(SeekParameters.EXACT)
             .build()
         player.playWhenReady = false
@@ -516,7 +537,7 @@ class VvfxPlayer(context: Context) {
                 _error.value = "Audio: " + error.errorCodeName
             }
         })
-        val lp = LayerPlayer(player)
+        val lp = LayerPlayer(player, track)
         lp.estimator = AudioTimeEstimator({ lp.seekTargetMediaUs }, { lp.map.toMedia(livePositionUs) })
         holder = lp
         return lp
@@ -527,6 +548,8 @@ class VvfxPlayer(context: Context) {
     companion object {
         private const val TAG = "VvfxPlayer"
         const val PREVIEW_SHORT_SIDE = 720
+        /** Silent black video (bundled asset, 10 s) played under pictures the renderer draws. */
+        private const val CLOCK_URI = "asset:///vvfx_clock.mp4"
         private const val SEEK_INTERVAL_MS = 45L
         private const val DRIFT_CHECK_MS = 1000L
         private const val MAX_DRIFT_MS = 120L

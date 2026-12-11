@@ -49,12 +49,7 @@ object ClipProperties {
             if (effects == null) {
                 clip
             } else {
-                val updated = EffectStack.update(effects, ref.effectId) { it.withProperty(ref.key, value) }
-                when (clip) {
-                    is MediaClip -> clip.copy(effects = updated)
-                    is EffectClip -> clip.copy(effects = updated)
-                    else -> clip
-                }
+                clip.withEffects(EffectStack.update(effects, ref.effectId) { it.withProperty(ref.key, value) })
             }
         }
     }

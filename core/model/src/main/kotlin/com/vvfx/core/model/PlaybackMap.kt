@@ -58,12 +58,18 @@ class PlaybackMap(val segments: List<PlaySegment>) {
     companion object {
         val EMPTY = PlaybackMap(emptyList())
 
-        /** The main layer's player: its video clips back to back. */
+        /** The main layer's player, built from the same items the player is. */
         fun mainLayer(project: Project): PlaybackMap {
             var media = 0L
-            val segs = project.mainLayer.clips.filterIsInstance<MediaClip>().sortedBy { it.startUs }.map { c ->
-                val span = c.trimOutUs - c.trimInUs
-                PlaySegment(c.startUs, c.durationUs, media, span, c.speed, c.keepPitch).also { media += span }
+            val segs = MainPlaylist.items(project).map { item ->
+                when (item) {
+                    is MainItem.Video -> {
+                        val c = item.clip
+                        val span = c.trimOutUs - c.trimInUs
+                        PlaySegment(c.startUs, c.durationUs, media, span, c.speed, c.keepPitch)
+                    }
+                    is MainItem.Clock -> PlaySegment(item.timelineStartUs, item.durationUs, media, item.durationUs)
+                }.also { media += it.mediaDurationUs }
             }
             return PlaybackMap(segs)
         }
@@ -76,11 +82,61 @@ class PlaybackMap(val segments: List<PlaySegment>) {
                     is SoundItem.Silence -> PlaySegment(item.timelineStartUs, item.durationUs, media, item.durationUs)
                     is SoundItem.Play -> {
                         val span = item.source.trimOutUs - item.source.trimInUs
-                        PlaySegment(item.clip.startUs, item.clip.durationUs, media, span, item.source.speed, item.source.keepPitch)
+                        PlaySegment(item.sound.startUs, item.sound.durationUs, media, span, item.source.speed, item.source.keepPitch)
                     }
                 }.also { media += it.mediaDurationUs }
             }
             return PlaybackMap(segs)
         }
     }
+}
+
+/** One item of the main layer's player. */
+sealed interface MainItem {
+    val timelineStartUs: Long
+
+    /** A video clip, decoded and heard by the player. */
+    data class Video(val clip: MediaClip) : MainItem {
+        override val timelineStartUs: Long get() = clip.startUs
+    }
+
+    /**
+     * A stretch of the silent clock video, played where the picture is drawn by the renderer
+     * (compound clips, and the rest of a composition past its main layer): it keeps the
+     * player's clock running and gives the renderer frames to draw on.
+     */
+    data class Clock(override val timelineStartUs: Long, val durationUs: Long) : MainItem
+}
+
+object MainPlaylist {
+    /** The clock video is longer than this; longer stretches use several pieces. */
+    const val CLOCK_PIECE_US = 9_000_000L
+
+    /** Shorter stretches are not worth a piece. */
+    private const val MIN_CLOCK_US = 1_000L
+
+    /** What the main layer's player plays, in order. */
+    fun items(project: Project): List<MainItem> {
+        val out = mutableListOf<MainItem>()
+        fun clock(fromUs: Long, toUs: Long) {
+            var t = fromUs
+            while (toUs - t >= MIN_CLOCK_US) {
+                val d = minOf(CLOCK_PIECE_US, toUs - t)
+                out += MainItem.Clock(t, d)
+                t += d
+            }
+        }
+        var cursor = 0L
+        project.mainLayer.clips.sortedBy { it.startUs }.forEach { c ->
+            if (c !is MediaClip && c !is CompClip) return@forEach
+            if (c.startUs > cursor) clock(cursor, c.startUs)
+            if (c is MediaClip) out += MainItem.Video(c) else clock(c.startUs, c.endUs)
+            cursor = maxOf(cursor, c.endUs)
+        }
+        if (project.isCompView) clock(cursor, project.durationUs)
+        return out
+    }
+
+    /** Whether the player needs the clock video at all. */
+    fun usesClock(project: Project): Boolean = items(project).any { it is MainItem.Clock }
 }

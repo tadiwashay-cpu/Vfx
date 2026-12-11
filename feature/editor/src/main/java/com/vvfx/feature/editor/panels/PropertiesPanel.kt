@@ -10,6 +10,7 @@ import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.BlendMode
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.Clip
+import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.FontStyle
@@ -20,6 +21,7 @@ import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.Retimed
 import com.vvfx.core.model.Speed
+import com.vvfx.core.model.fades
 import com.vvfx.core.model.parentIdOrNull
 import com.vvfx.core.model.transformOrNull
 import com.vvfx.core.model.TextAlign
@@ -43,7 +45,7 @@ import kotlin.math.pow
 
 /**
  * Properties of the selected clip (transform with keyframes, parent, audio, fades, text styling),
- * or project settings and bookmarks when nothing is selected.
+ * or project settings and bookmarks when nothing is selected (composition settings inside one).
  */
 class PropertiesPanel(
     context: Context,
@@ -51,6 +53,7 @@ class PropertiesPanel(
     private val onEditText: (clipId: String) -> Unit,
     private val onRenameClip: (clipId: String) -> Unit,
     private val onEditBookmark: (bookmarkId: String) -> Unit,
+    private val onRenameComp: () -> Unit,
 ) : EditorPanel(context) {
 
     private val scroll = NestedScrollView(context).apply { isFillViewport = true }
@@ -67,13 +70,15 @@ class PropertiesPanel(
 
     override fun bind(state: EditorState, positionUs: Long) {
         val clip = state.selectedClip
-        val key = clip?.let { it.id + ":" + it::class.simpleName + ":" + vm.isOverlay(it.id, state.project) } ?: "project"
+        val key = clip?.let { it.id + ":" + it::class.simpleName + ":" + vm.isOverlay(it.id, state.project) }
+            ?: if (state.inComp) "comp:" + state.project?.id else "project"
         if (key != builtFor) {
             builtFor = key
             content.removeAllViews()
             updaters.clear()
             when (clip) {
-                null -> buildProject()
+                null -> if (state.inComp) buildComp(state) else buildProject()
+                is CompClip -> buildCompClip(clip)
                 is MediaClip -> buildMedia(clip)
                 is TextClip -> buildText(clip)
                 is AudioClip -> buildAudio(clip)
@@ -113,6 +118,86 @@ class PropertiesPanel(
         content.addView(
             context.bodyText("Tap a clip on the timeline to edit it. Long-press a clip to move it, drag its handles to trim, pinch the timeline to zoom.")
                 .withMargins(top = dp(14)),
+        )
+    }
+
+    /** The open composition's settings: name, length, its own shutter and bookmarks. */
+    private fun buildComp(state: EditorState) {
+        header("Composition") { s, _ ->
+            val p = s.project
+            if (p == null) "" else "Composition · ${p.canvas.label} · ${p.fps} fps · ${TimeFormat.short(p.durationUs)}"
+        }
+        val row = context.horizontal()
+        fun add(label: String, icon: Int, action: () -> Unit) {
+            row.addView(
+                MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = label
+                    setIconResource(icon)
+                    iconSize = dp(16)
+                    insetTop = 0
+                    insetBottom = 0
+                    setOnClickListener { action() }
+                },
+                LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) },
+            )
+        }
+        val parentName = state.pathNames.getOrNull(state.pathNames.size - 2) ?: "Project"
+        add("Back to $parentName", UiR.drawable.ic_back) { vm.closeComp() }
+        add("Rename", UiR.drawable.ic_edit) { onRenameComp() }
+        content.addView(row.withMargins(top = dp(8)))
+
+        content.addView(context.sectionLabel("Length"))
+        val current = (state.project?.durationUs ?: 0L) / 1_000_000f
+        val maxS = maxOf(30f, current * 2f)
+        val length = context.propertyRow("Length", 0.1f, maxS, current, format = ::formatSeconds) { v, final ->
+            if (final) vm.setCompDuration((v * 1_000_000).toLong())
+        }
+        content.addView(length)
+        content.addView(
+            context.bodyText("A composition is at least as long as its main track and grows with it. Compound clips showing it can then be trimmed out to the new length.")
+                .withMargins(top = dp(2)),
+        )
+        updaters += { s, _, _ -> s.project?.let { length.setValue(it.durationUs / 1_000_000f) } }
+        motionBlurSection()
+        bookmarkSection()
+        content.addView(
+            context.bodyText("Everything here is drawn inside the compound clips that show this composition, with their transform, effects and colour on top.")
+                .withMargins(top = dp(14)),
+        )
+    }
+
+    private fun buildCompClip(clip: CompClip) {
+        val overlay = vm.isOverlay(clip.id)
+        header(clip.displayName) { _, c ->
+            (c as? CompClip)?.let { "Compound clip · ${TimeFormat.short(it.durationUs)} of ${TimeFormat.short(it.sourceDurationUs)}" }.orEmpty()
+        }
+        content.addView(
+            MaterialButton(context).apply {
+                text = "Open composition"
+                setIconResource(UiR.drawable.ic_precomp)
+                setOnClickListener { vm.openComp(clip.id) }
+            }.withMargins(top = dp(8)),
+        )
+        shortcuts(clip.id)
+        if (overlay) blendSection(clip.id)
+        transformSection(clip.id)
+        parentSection(clip.id)
+        content.addView(context.sectionLabel("Audio"))
+        val volume = context.propertyRow("Volume", 0f, 2f, 1f, format = ::formatPercent) { v, f -> vm.setClipVolume(clip.id, v, f) }
+        content.addView(volume)
+        val (muteRow, muteGroup) = context.chipRow(listOf("Sound on", "Muted"), 0) { vm.setClipMuted(clip.id, it == 1) }
+        content.addView(muteRow)
+        updaters += { _, c, _ ->
+            (c as? CompClip)?.let {
+                volume.setValue(it.volume)
+                volume.setHighlighted(it.volume != 1f)
+                muteGroup.selectIndex(if (it.muted) 1 else 0)
+            }
+        }
+        fadeSection(clip.id, clip.durationUs)
+        content.addView(
+            context.bodyText("Double-tap it on the timeline to open it too. Trim its ends to show part of the composition.")
+                .withMargins(top = dp(10)),
         )
     }
 
@@ -285,7 +370,14 @@ class PropertiesPanel(
         val modes = BlendMode.entries
         val (row, group) = context.chipRow(modes.map { it.label }, 0) { vm.setBlendMode(clipId, modes[it]) }
         content.addView(row)
-        updaters += { _, c, _ -> (c as? MediaClip)?.let { group.selectIndex(modes.indexOf(it.blendMode)) } }
+        updaters += { _, c, _ ->
+            val mode = when (c) {
+                is MediaClip -> c.blendMode
+                is CompClip -> c.blendMode
+                else -> null
+            }
+            mode?.let { group.selectIndex(modes.indexOf(it)) }
+        }
     }
 
     /** Buttons that jump to this clip's colour and effect editors (and rename, where it has a name). */
@@ -306,7 +398,8 @@ class PropertiesPanel(
         }
         add("Effects", UiR.drawable.ic_effect) { vm.select(clipId); vm.openPanel(PanelKind.EFFECTS) }
         add("Color", UiR.drawable.ic_color) { vm.select(clipId); vm.openPanel(PanelKind.COLOR) }
-        if (vm.project?.clip(clipId) is EffectClip) add("Rename", UiR.drawable.ic_edit) { onRenameClip(clipId) }
+        val kind = vm.project?.clip(clipId)
+        if (kind is EffectClip || kind is CompClip) add("Rename", UiR.drawable.ic_edit) { onRenameClip(clipId) }
         content.addView(row.withMargins(top = dp(8)))
     }
 
@@ -529,11 +622,7 @@ class PropertiesPanel(
         content.addView(fadeIn)
         content.addView(fadeOut)
         updaters += { _, c, _ ->
-            val (i, o) = when (c) {
-                is MediaClip -> c.fadeInUs to c.fadeOutUs
-                is AudioClip -> c.fadeInUs to c.fadeOutUs
-                else -> 0L to 0L
-            }
+            val (i, o) = c?.fades ?: (0L to 0L)
             fadeIn.setValue(i / 1_000_000f)
             fadeOut.setValue(o / 1_000_000f)
             fadeIn.setHighlighted(i > 0)

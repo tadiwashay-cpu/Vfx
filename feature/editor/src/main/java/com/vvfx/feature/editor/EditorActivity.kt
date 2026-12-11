@@ -16,6 +16,8 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -35,6 +37,7 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.BookmarkColors
+import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.ExportPreset
 import com.vvfx.core.model.LayerType
@@ -99,6 +102,11 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var undoButton: ImageButton
     private lateinit var redoButton: ImageButton
     private lateinit var busy: ProgressBar
+    private lateinit var compBar: View
+    private lateinit var compPathRow: LinearLayout
+    private lateinit var compPathScroll: HorizontalScrollView
+    private lateinit var selectTool: SquircleToolButton
+    private var shownPath: List<String>? = null
     private lateinit var visuals: EditorVisuals
     private lateinit var panels: Map<PanelKind, EditorPanel>
 
@@ -121,6 +129,16 @@ class EditorActivity : AppCompatActivity() {
 
     private val closePanelOnBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = vm.closePanel()
+    }
+
+    /** Back leaves select mode first. */
+    private val exitSelectOnBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = vm.exitSelectMode()
+    }
+
+    /** Inside a composition, Back goes up one level instead of leaving the editor. */
+    private val closeCompOnBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = vm.closeComp()
     }
 
     private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMPORT)) { uris ->
@@ -154,6 +172,9 @@ class EditorActivity : AppCompatActivity() {
         setupTools()
         setupTimeline()
         setupPreview()
+        // The last added callback runs first: panel, then select mode, then composition.
+        onBackPressedDispatcher.addCallback(this, closeCompOnBack)
+        onBackPressedDispatcher.addCallback(this, exitSelectOnBack)
         onBackPressedDispatcher.addCallback(this, closePanelOnBack)
         root.doOnLayout { applyLayout() }
         root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
@@ -208,6 +229,13 @@ class EditorActivity : AppCompatActivity() {
         undoButton = findViewById(R.id.undoButton)
         redoButton = findViewById(R.id.redoButton)
         busy = findViewById(R.id.busy)
+        compBar = findViewById(R.id.compBar)
+        compPathRow = findViewById(R.id.compPath)
+        compPathScroll = findViewById(R.id.compPathScroll)
+        findViewById<ImageButton>(R.id.compBack).apply {
+            pressScale()
+            setOnClickListener { vm.closeComp() }
+        }
     }
 
     override fun onStart() {
@@ -245,7 +273,7 @@ class EditorActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.exportButton).apply {
             pressScale()
             setOnClickListener {
-                val p = vm.project
+                val p = vm.state.value.root
                 if (p == null || p.mainLayer.clips.isEmpty()) message("Add a video before exporting") else showExportSheet()
             }
         }
@@ -272,6 +300,7 @@ class EditorActivity : AppCompatActivity() {
                 onEditText = ::showTextEditor,
                 onRenameClip = ::showRenameClipDialog,
                 onEditBookmark = ::showBookmarkEditor,
+                onRenameComp = ::showRenameCompDialog,
             ),
             PanelKind.EFFECTS to EffectsPanel(this, vm),
             PanelKind.COLOR to ColorPanel(this, vm) { clipId ->
@@ -359,6 +388,12 @@ class EditorActivity : AppCompatActivity() {
         tool(UiR.drawable.ic_adjust, "Adjust") { vm.addAdjustment() }
         tool(UiR.drawable.ic_null, "Null") { vm.addNull() }
         divider()
+        selectTool = tool(UiR.drawable.ic_select, "Select") { vm.toggleSelectMode() }
+        tool(UiR.drawable.ic_precomp, "Precompose") {
+            val (clips, layers) = vm.precomposeTargets()
+            showPrecomposeDialog(clips, layers)
+        }
+        divider()
         tool(UiR.drawable.ic_keyframe, "Keyframe", tint = VvfxColors.KEYFRAME) {
             vm.pause()
             vm.keyframeAtPlayhead()
@@ -407,6 +442,12 @@ class EditorActivity : AppCompatActivity() {
 
             override fun onBookmarkMoved(bookmarkId: String, timeUs: Long, final: Boolean) =
                 vm.moveBookmark(bookmarkId, timeUs, final)
+
+            override fun onOpenComp(clipId: String) = vm.openComp(clipId)
+
+            override fun onClipToggled(clipId: String) = vm.togglePickedClip(clipId)
+
+            override fun onLayerToggled(layerId: String) = vm.togglePickedLayer(layerId)
         }
     }
 
@@ -418,7 +459,9 @@ class EditorActivity : AppCompatActivity() {
 
             override fun onTapClip(clipId: String?) = selectAndOpen(clipId)
 
-            override fun onDoubleTapClip(clipId: String) = showTextEditor(clipId)
+            override fun onDoubleTapClip(clipId: String) {
+                if (vm.project?.clip(clipId) is CompClip) vm.openComp(clipId) else showTextEditor(clipId)
+            }
         }
     }
 
@@ -452,7 +495,8 @@ class EditorActivity : AppCompatActivity() {
         val toolFull = resources.getDimensionPixelSize(UiR.dimen.vvfx_tool_bar_height)
         val panelOpen = panelOpenHeight()
         val previewClosed = (h * PREVIEW_FRACTION).roundToInt()
-        val previewOpen = (h - topBar.height - panelOpen - dp(MIN_TIMELINE_DP)).coerceIn(dp(MIN_PREVIEW_DP), previewClosed)
+        val bar = if (compBar.visibility == View.VISIBLE) dp(COMP_BAR_DP) else 0
+        val previewOpen = (h - topBar.height - bar - panelOpen - dp(MIN_TIMELINE_DP)).coerceIn(dp(MIN_PREVIEW_DP), previewClosed)
         previewZone.setHeight(lerp(previewClosed, previewOpen, t))
         panelSheet.setHeight((panelOpen * t).roundToInt())
         toolBar.setHeight((toolFull * (1f - t)).roundToInt())
@@ -502,7 +546,8 @@ class EditorActivity : AppCompatActivity() {
             kind.title
         } else {
             when (s.selectedClip) {
-                null -> "Timeline"
+                null -> if (s.inComp) "Composition" else "Timeline"
+                is CompClip -> "Compound clip"
                 is MediaClip -> if (vm.isOverlay(s.selectedClipId.orEmpty(), s.project)) "Overlay video" else "Video"
                 is TextClip -> "Text"
                 is AudioClip -> "Audio clip"
@@ -522,11 +567,17 @@ class EditorActivity : AppCompatActivity() {
             return
         }
         val p = s.project ?: return
-        projectName.text = p.name
+        projectName.text = s.root?.name ?: p.name
         undoButton.isEnabled = s.canUndo
         redoButton.isEnabled = s.canRedo
         busy.visibility = if (s.busy) View.VISIBLE else View.GONE
 
+        renderCompBar(s)
+        selectTool.active = s.selectMode
+        exitSelectOnBack.isEnabled = s.selectMode
+        closeCompOnBack.isEnabled = s.inComp
+        timeline.selectMode = s.selectMode
+        timeline.setMultiSelection(s.pickedClipIds, s.pickedLayerIds)
         timeline.setProject(p, s.selectedClipId)
         timeline.graphLayerId = if (s.panel == PanelKind.GRAPH) s.graphLayerId else null
         val pos = vm.positionUs
@@ -541,6 +592,54 @@ class EditorActivity : AppCompatActivity() {
         val mainCount = p.mainLayer.clips.size
         if ((lastMainClipCount <= 0) && mainCount > 0) timeline.zoomToFit()
         lastMainClipCount = mainCount
+    }
+
+    /** The path bar: shown inside a composition, each level tappable to go back to it. */
+    private fun renderCompBar(s: EditorState) {
+        val show = s.inComp
+        val wasShown = compBar.visibility == View.VISIBLE
+        compBar.visibility = if (show) View.VISIBLE else View.GONE
+        if (show != wasShown) root.post { applyLayout() }
+        if (!show) {
+            shownPath = null
+            return
+        }
+        if (s.pathNames == shownPath) return
+        shownPath = s.pathNames
+        compPathRow.removeAllViews()
+        s.pathNames.forEachIndexed { i, name ->
+            val last = i == s.pathNames.lastIndex
+            if (i > 0) {
+                compPathRow.addView(
+                    TextView(this).apply {
+                        text = "›"
+                        setTextColor(VvfxColors.TEXT_DISABLED)
+                        textSize = 14f
+                        setPadding(dp(2), 0, dp(2), 0)
+                    },
+                )
+            }
+            compPathRow.addView(
+                TextView(this).apply {
+                    text = if (i == 0) "Project" else name
+                    textSize = 13f
+                    setTextColor(if (last) VvfxColors.CYAN else VvfxColors.TEXT_SECONDARY)
+                    if (last) typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(6), 0, dp(6), 0)
+                    minHeight = dp(36)
+                    if (!last) {
+                        contentDescription = "Go to ${text}"
+                        setOnClickListener { vm.goToPathLevel(i) }
+                    } else {
+                        contentDescription = "$name, open"
+                        setOnClickListener { showRenameCompDialog() }
+                    }
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+        }
+        compPathScroll.post { compPathScroll.fullScroll(View.FOCUS_RIGHT) }
     }
 
     private fun onPosition(us: Long) {
@@ -573,7 +672,8 @@ class EditorActivity : AppCompatActivity() {
             menu.add(0, 0, 0, if (layer.expanded) "Collapse row" else "Expand row")
             menu.add(0, 1, 1, if (layer.locked) "Unlock layer" else "Lock layer")
             if (layer.type == LayerType.AUDIO || layer.hasAudio) menu.add(0, 2, 2, if (layer.solo) "Unsolo" else "Solo")
-            if (!layer.isMain) menu.add(0, 3, 3, "Delete layer")
+            if (layer.clips.isNotEmpty()) menu.add(0, 4, 3, "Precompose layer…")
+            if (!layer.isMain) menu.add(0, 3, 4, "Delete layer")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     0 -> vm.setLayerExpanded(layerId, !layer.expanded)
@@ -585,6 +685,7 @@ class EditorActivity : AppCompatActivity() {
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Delete") { _, _ -> vm.deleteLayer(layerId) }
                         .show()
+                    4 -> showPrecomposeDialog(emptySet(), setOf(layerId))
                 }
                 true
             }
@@ -626,11 +727,101 @@ class EditorActivity : AppCompatActivity() {
             .also { edit.requestFocus() }
     }
 
+    /**
+     * Precompose: names the new composition and, when a single video or text clip is the target,
+     * asks whether its attributes stay outside on the compound clip or move inside with it.
+     */
+    private fun showPrecomposeDialog(clipIds: Set<String>, layerIds: Set<String>) {
+        if (clipIds.isEmpty() && layerIds.isEmpty()) {
+            message("Select a clip first, or tap Select to pick several clips or whole layers")
+            return
+        }
+        vm.pause()
+        val canLeave = vm.canLeaveAttributes(clipIds, layerIds)
+        val (field, edit) = textField(vm.nextCompName(), "New composition name", multiLine = false)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(field)
+        }
+        var group: RadioGroup? = null
+        if (canLeave) {
+            val clipName = (clipIds.firstOrNull() ?: vm.project?.layer(layerIds.first())?.clips?.firstOrNull()?.id)
+                ?.let { vm.project?.clip(it)?.displayName } ?: "the clip"
+            fun option(title: String, detail: String) = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = android.text.SpannableStringBuilder(title).apply {
+                    append("\n")
+                    val start = length
+                    append(detail)
+                    setSpan(android.text.style.ForegroundColorSpan(VvfxColors.TEXT_SECONDARY), start, length, 0)
+                    setSpan(android.text.style.RelativeSizeSpan(0.86f), start, length, 0)
+                }
+                setTextColor(VvfxColors.TEXT_PRIMARY)
+                buttonTintList = android.content.res.ColorStateList.valueOf(VvfxColors.CYAN)
+                setPadding(dp(8), dp(8), 0, dp(8))
+            }
+            val leave = option(
+                "Leave all attributes on this timeline",
+                "$clipName's transform, effects, colour, fades, blend and sound level stay on the new compound clip. Only the plain clip goes inside.",
+            )
+            val move = option(
+                "Move all attributes into the new composition",
+                "$clipName goes inside exactly as it is. The compound clip starts plain.",
+            )
+            group = RadioGroup(this).apply {
+                orientation = RadioGroup.VERTICAL
+                setPadding(dp(20), dp(10), dp(20), 0)
+                addView(leave)
+                addView(move)
+                check(leave.id)
+            }
+            body.addView(group)
+        } else {
+            body.addView(
+                TextView(this).apply {
+                    text = "Everything selected moves inside with its transforms, effects and fades. Timing is kept: the new compound clip sits where the clips were."
+                    setTextColor(VvfxColors.TEXT_SECONDARY)
+                    textSize = 13f
+                    setPadding(dp(24), dp(12), dp(24), 0)
+                },
+            )
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Precompose")
+            .setView(body)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Precompose") { _, _ ->
+                val leaveChosen = group?.let { g -> g.checkedRadioButtonId == g.getChildAt(0).id } ?: false
+                vm.precompose(clipIds, layerIds, edit.text?.toString().orEmpty(), leaveChosen)
+            }
+            .show()
+    }
+
+    private fun showRenameCompDialog() {
+        val s = vm.state.value
+        if (!s.inComp) return
+        val name = s.project?.name ?: return
+        val (view, edit) = textField(name, "Composition name", multiLine = false)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Rename composition")
+            .setView(view)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Rename") { _, _ -> vm.renameComp(edit.text?.toString().orEmpty()) }
+            .show()
+            .also { edit.requestFocus() }
+    }
+
     private fun showRenameClipDialog(clipId: String) {
         val clip = vm.project?.clip(clipId) ?: return
         val (view, edit) = textField(clip.displayName, "Name", multiLine = false)
         MaterialAlertDialogBuilder(this)
-            .setTitle(if (clip is NullClip) "Rename null" else "Rename layer")
+            .setTitle(
+                when (clip) {
+                    is NullClip -> "Rename null"
+                    is CompClip -> "Rename compound clip"
+                    else -> "Rename layer"
+                },
+            )
             .setView(view)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Rename") { _, _ -> vm.renameClip(clipId, edit.text?.toString().orEmpty()) }
@@ -693,7 +884,7 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun showRenameDialog() {
-        val p = vm.project ?: return
+        val p = vm.state.value.root ?: return
         val (view, edit) = textField(p.name, "Project name", multiLine = false)
         MaterialAlertDialogBuilder(this)
             .setTitle("Rename project")
@@ -704,7 +895,7 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun showExportSheet() {
-        val p = vm.project ?: return
+        val p = vm.state.value.root ?: return
         if (exportSheet != null) return
         vm.pause()
         val sheet = ExportSheet(this, p, object : ExportSheet.Listener {
@@ -750,6 +941,7 @@ class EditorActivity : AppCompatActivity() {
         private const val PANEL_FRACTION = 0.5f
         private const val MIN_TIMELINE_DP = 120
         private const val MIN_PREVIEW_DP = 150
+        private const val COMP_BAR_DP = 36
         private const val CLOSE_THRESHOLD = 0.65f
         private const val PANEL_ANIM_MS = 260L
         private const val FLING_VELOCITY = 1500f

@@ -1,6 +1,7 @@
 package com.vvfx.core.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import java.util.UUID
 
 object Ids {
@@ -56,7 +57,8 @@ data class Layer(
     /** Layer switch: how frames are made when a clip's speed differs from its source. */
     val frameBlend: FrameBlend = FrameBlend.OFF,
 ) {
-    val hasAudio: Boolean get() = type == LayerType.AUDIO || (type == LayerType.VIDEO && clips.any { (it as? MediaClip)?.hasAudio == true })
+    /** True for layers that may be heard: audio layers, and video layers with sound or compound clips (which may hold sound). */
+    val hasAudio: Boolean get() = type == LayerType.AUDIO || (type == LayerType.VIDEO && clips.any { (it as? MediaClip)?.hasAudio == true || it is CompClip })
 
     fun clipAt(timelineUs: Long): Clip? = clips.firstOrNull { it.contains(timelineUs) }
 
@@ -100,11 +102,26 @@ data class Project(
     val motionBlur: MotionBlurSettings = MotionBlurSettings(),
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    /** Every composition made by precomposing, flat, like a compositor's project panel. */
+    val compositions: List<Composition> = emptyList(),
+    /**
+     * Set only on a composition opened for editing ([Compositions.view]): its fixed length. A
+     * project's own length follows its main layer.
+     */
+    @Transient val viewDurationUs: Long = 0,
 ) {
     val mainLayer: Layer get() = layers.first { it.isMain }
 
-    /** The program length is defined by the main layer, like a primary storyline. */
-    val durationUs: Long get() = mainLayer.clips.maxOfOrNull { it.endUs } ?: 0L
+    /** True for a composition opened for editing, false for the project itself. */
+    val isCompView: Boolean get() = viewDurationUs > 0
+
+    /** The program length is defined by the main layer, like a primary storyline; a composition has its own. */
+    val durationUs: Long get() = if (viewDurationUs > 0) viewDurationUs else mainEndUs
+
+    /** Where the main layer's last clip ends. */
+    val mainEndUs: Long get() = mainLayer.clips.maxOfOrNull { it.endUs } ?: 0L
+
+    fun composition(id: String): Composition? = compositions.firstOrNull { it.id == id }
 
     val allClips: Sequence<Clip> get() = layers.asSequence().flatMap { it.clips.asSequence() }
 
@@ -116,8 +133,11 @@ data class Project(
 
     fun bookmark(id: String): Bookmark? = bookmarks.firstOrNull { it.id == id }
 
-    fun mainClipAt(timelineUs: Long): MediaClip? = mainLayer.clipAt(timelineUs) as? MediaClip
-        ?: (mainLayer.clips.lastOrNull() as? MediaClip)?.takeIf { timelineUs >= it.endUs && timelineUs - it.endUs < 50_000 }
+    fun mainClipAt(timelineUs: Long): MediaClip? = mainVisualAt(timelineUs) as? MediaClip
+
+    /** The video or compound clip on the main layer at [timelineUs] (the last one just past the end). */
+    fun mainVisualAt(timelineUs: Long): Clip? = mainLayer.clipAt(timelineUs)
+        ?: mainLayer.clips.maxByOrNull { it.endUs }?.takeIf { !isCompView && timelineUs >= it.endUs && timelineUs - it.endUs < 50_000 }
 
     /** Effective gain of a layer after mute/solo/master. */
     fun layerGain(layer: Layer): Float {

@@ -34,6 +34,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.vvfx.core.model.Clip
+import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.ExportPreset
 import com.vvfx.core.model.ExportProgress
 import com.vvfx.core.model.FrameBlend
@@ -76,6 +78,8 @@ import java.util.Locale
  * video as its clock, since slow motion would only deliver a frame per source frame, so a still
  * image of the clip's length at the export frame rate stands in and the GL effect decodes and
  * blends the clip's frames itself; that clip's sound goes in its own audio-only sequence.
+ * Compound clips on the main layer work the same way: a still image is the clock, the GL effect
+ * draws the composition, and the sound inside it comes in through the audio-only sequences.
  */
 @OptIn(UnstableApi::class)
 class ExportEngine(context: Context) {
@@ -167,7 +171,7 @@ class ExportEngine(context: Context) {
     }.flowOn(Dispatchers.Main)
 
     private fun buildComposition(project: Project, preset: ExportPreset, width: Int, height: Int): Composition {
-        val mainClips = project.mainLayer.clips.filterIsInstance<MediaClip>().sortedBy { it.startUs }
+        val mainClips = project.mainLayer.clips.filter { it is MediaClip || it is CompClip }.sortedBy { it.startUs }
         require(mainClips.isNotEmpty()) { "Add a video to the timeline first" }
         val programUs = project.durationUs
         val mainLayer = project.mainLayer
@@ -177,7 +181,20 @@ class ExportEngine(context: Context) {
         val blendedSound = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
         var blendedCursor = 0L
         var hasBlendedSound = false
-        for (clip in mainClips) {
+        for (any in mainClips) {
+            if (any is CompClip) {
+                // A composition's frames are drawn by the GL effect over a still clock image;
+                // its sound comes from the tracks below.
+                mainSequence.addItem(
+                    EditedMediaItem.Builder(clockItem(any.durationUs))
+                        .setDurationUs(any.durationUs)
+                        .setFrameRate(preset.fps)
+                        .setEffects(Effects(emptyList(), videoEffectsFor(project, any, preset, width, height)))
+                        .build(),
+                )
+                continue
+            }
+            val clip = any as MediaClip
             val gainPan = GainPanAudioProcessor { localUs ->
                 val gain = if (clip.muted) {
                     0f
@@ -186,11 +203,7 @@ class ExportEngine(context: Context) {
                 }
                 GainPan(gain, mainLayer.pan)
             }
-            val videoEffects = listOf(
-                FrameDropEffect.createDefaultFrameDropEffect(preset.fps.toFloat()),
-                Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT),
-                VvfxGlEffect(ClipRecipeProvider(project, clip)),
-            )
+            val videoEffects = videoEffectsFor(project, clip, preset, width, height)
             val blended = clip.isRetimed && mainLayer.frameBlend != FrameBlend.OFF
             if (!blended) {
                 mainSequence.addItem(
@@ -225,24 +238,28 @@ class ExportEngine(context: Context) {
 
         val sequences = mutableListOf(mainSequence.build())
         if (hasBlendedSound) sequences += blendedSound.build()
-        // Audio layers and overlay videos with sound become audio-only sequences (overlay pictures
-        // are composited by the GL effect on the main sequence).
-        Sound.extraLayers(project).forEach { layer ->
-            val gainOfLayer = project.layerGain(layer)
-            if (gainOfLayer <= 0f) return@forEach
-            val clips = Sound.clips(layer).filter { it.startUs < programUs }
-            if (clips.isEmpty()) return@forEach
+        // Audio layers, overlay videos with sound and the sound inside compositions become
+        // audio-only sequences, one per track (pictures are composited by the GL effect on the
+        // main sequence).
+        Sound.tracks(project).forEach { track ->
+            val topLayer = project.layer(track.layerIds.first()) ?: return@forEach
+            if (project.layerGain(topLayer) <= 0f) return@forEach
+            val sounds = track.clips.filter { it.startUs < programUs }
+            if (sounds.isEmpty()) return@forEach
             val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             var cursor = 0L
-            for (clip in clips) {
-                val gap = clip.startUs - cursor
+            for (sound in sounds) {
+                val gap = sound.startUs - cursor
                 if (gap > 1_000) seq.addGap(gap)
                 // Cut audio that runs past the end of the program.
-                val keepUs = minOf(clip.durationUs, programUs - clip.startUs)
-                val src = Sound.source(clip) ?: continue
+                val keepUs = minOf(sound.durationUs, programUs - sound.startUs)
+                val src = sound.source
                 val srcEndUs = (src.trimInUs + Speed.sourceSpan(keepUs, src.speed)).coerceAtMost(src.trimOutUs)
-                val gainPan = GainPanAudioProcessor { localUs -> GainPan(Sound.gain(clip, localUs) * gainOfLayer, layer.pan) }
-                val retimed = clip as? Retimed
+                val gainPan = GainPanAudioProcessor { localUs ->
+                    val (gain, pan) = Sound.gainPan(project, track, sound, sound.startUs + localUs)
+                    GainPan(gain, pan)
+                }
+                val retimed = sound.clip as? Retimed
                 seq.addItem(
                     EditedMediaItem.Builder(clippedItem(src.uri, src.trimInUs, srcEndUs))
                         .setRemoveVideo(true)
@@ -250,7 +267,7 @@ class ExportEngine(context: Context) {
                         .setEffects(Effects(if (retimed != null) audioChain(retimed, gainPan) else listOf(gainPan), emptyList()))
                         .build(),
                 )
-                cursor = clip.startUs + keepUs
+                cursor = sound.startUs + keepUs
             }
             sequences += seq.build()
         }
@@ -259,6 +276,12 @@ class ExportEngine(context: Context) {
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
     }
+
+    private fun videoEffectsFor(project: Project, clip: Clip, preset: ExportPreset, width: Int, height: Int) = listOf(
+        FrameDropEffect.createDefaultFrameDropEffect(preset.fps.toFloat()),
+        Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT),
+        VvfxGlEffect(ClipRecipeProvider(project, clip)),
+    )
 
     /** Plays the item at [clip]'s speed (pitch kept; see [audioChain]). */
     private fun EditedMediaItem.Builder.withSpeed(clip: Retimed): EditedMediaItem.Builder =

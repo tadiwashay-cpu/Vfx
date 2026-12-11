@@ -6,7 +6,7 @@ import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.FrameRecipes
-import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.Clip
 import com.vvfx.core.model.Project
 import com.vvfx.feature.effects.gl.FxRenderer
 
@@ -27,12 +27,12 @@ class VvfxGlEffect(private val provider: FrameRecipeProvider) : GlEffect {
 }
 
 /**
- * Export-time provider for one main-layer clip. Transformer feeds each clip as its own item, so
- * time since the clip's first frame is the clip-local time.
+ * Export-time provider for one main-layer clip (a video or a compound clip). Transformer feeds
+ * each clip as its own item, so time since the clip's first frame is the clip-local time.
  */
 class ClipRecipeProvider(
     private val project: Project,
-    private val clip: MediaClip,
+    private val clip: Clip,
 ) : FrameRecipeProvider {
     override fun recipeAt(presentationTimeUs: Long, sinceFirstFrameUs: Long): FrameRecipe {
         val local = sinceFirstFrameUs.coerceIn(0, clip.durationUs)

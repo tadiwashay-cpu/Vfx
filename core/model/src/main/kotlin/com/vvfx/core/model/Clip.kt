@@ -61,6 +61,42 @@ data class MediaClip(
     fun sourceTime(timelineUs: Long): Long = (trimInUs + Speed.sourceSpan(localTime(timelineUs), speed)).coerceAtMost(trimOutUs)
 }
 
+/**
+ * A compound clip: a [Composition] placed on a video layer, like a precomp layer in a compositor.
+ * It shows the composition from [trimInUs] (composition time) for [durationUs], and has its own
+ * transform, grade, effects, fades, blend mode and sound level on top of what is inside. Several
+ * compound clips can show the same composition; editing it changes all of them.
+ */
+@Serializable
+@SerialName("comp")
+data class CompClip(
+    override val id: String,
+    val compId: String,
+    val name: String,
+    override val startUs: Long,
+    /** The composition's length; trims stay inside it. Kept in step by [Compositions]. */
+    val sourceDurationUs: Long,
+    val trimInUs: Long = 0,
+    val trimOutUs: Long = sourceDurationUs,
+    val volume: Float = 1f,
+    val muted: Boolean = false,
+    val fadeInUs: Long = 0,
+    val fadeOutUs: Long = 0,
+    val transform: Transform = Transform(),
+    val grade: ColorGrade = ColorGrade(),
+    val effects: List<Effect> = emptyList(),
+    val parentId: String? = null,
+    /** How it combines with what is under it on an overlay layer. Ignored on the main layer. */
+    val blendMode: BlendMode = BlendMode.NORMAL,
+) : Clip {
+    override val durationUs: Long get() = trimOutUs - trimInUs
+    override val displayName: String get() = name
+    override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
+
+    /** Composition time shown at [timelineUs]. */
+    fun compTime(timelineUs: Long): Long = trimInUs + localTime(timelineUs)
+}
+
 /** Music, voice-over or sound effects on an audio layer. */
 @Serializable
 @SerialName("audio")
@@ -142,6 +178,7 @@ val Clip.transformOrNull: Transform?
         is MediaClip -> transform
         is TextClip -> transform
         is NullClip -> transform
+        is CompClip -> transform
         else -> null
     }
 
@@ -150,6 +187,7 @@ fun Clip.withTransform(transform: Transform): Clip = when (this) {
     is MediaClip -> copy(transform = transform)
     is TextClip -> copy(transform = transform)
     is NullClip -> copy(transform = transform)
+    is CompClip -> copy(transform = transform)
     else -> this
 }
 
@@ -158,6 +196,7 @@ val Clip.parentIdOrNull: String?
         is MediaClip -> parentId
         is TextClip -> parentId
         is NullClip -> parentId
+        is CompClip -> parentId
         else -> null
     }
 
@@ -165,23 +204,51 @@ fun Clip.withParentId(parentId: String?): Clip = when (this) {
     is MediaClip -> copy(parentId = parentId)
     is TextClip -> copy(parentId = parentId)
     is NullClip -> copy(parentId = parentId)
+    is CompClip -> copy(parentId = parentId)
     else -> this
 }
 
-/** Grade of clips that carry one (media and adjustment clips). */
+/** Grade of clips that carry one (media, compound and adjustment clips). */
 val Clip.gradeOrNull: ColorGrade?
     get() = when (this) {
         is MediaClip -> grade
         is EffectClip -> grade
+        is CompClip -> grade
         else -> null
     }
 
-/** Effect stack of clips that carry one (media and adjustment clips). */
+/** Returns the clip with [grade] replaced; clips without a grade are returned unchanged. */
+fun Clip.withGrade(grade: ColorGrade): Clip = when (this) {
+    is MediaClip -> copy(grade = grade)
+    is EffectClip -> copy(grade = grade)
+    is CompClip -> copy(grade = grade)
+    else -> this
+}
+
+/** Effect stack of clips that carry one (media, compound and adjustment clips). */
 val Clip.effectsOrNull: List<Effect>?
     get() = when (this) {
         is MediaClip -> effects
         is EffectClip -> effects
+        is CompClip -> effects
         else -> null
+    }
+
+/** Returns the clip with [effects] replaced; clips without an effect stack are returned unchanged. */
+fun Clip.withEffects(effects: List<Effect>): Clip = when (this) {
+    is MediaClip -> copy(effects = effects)
+    is EffectClip -> copy(effects = effects)
+    is CompClip -> copy(effects = effects)
+    else -> this
+}
+
+/** Fade in and out of clips that have them (media, audio and compound clips), else (0, 0). */
+val Clip.fades: Pair<Long, Long>
+    get() = when (this) {
+        is MediaClip -> fadeInUs to fadeOutUs
+        is AudioClip -> fadeInUs to fadeOutUs
+        is CompClip -> fadeInUs to fadeOutUs
+        else -> 0L to 0L
     }
 
 /** Sorted distinct times (clip-local) of every keyframe on the clip: transform and effect parameters. */

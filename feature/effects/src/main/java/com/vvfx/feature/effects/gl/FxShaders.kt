@@ -98,8 +98,9 @@ vec3 gradeColor(vec3 c) {
      *
      * The input is canvas-sized with the source letterboxed in it; `uContentHalf` is half the
      * source's own frame, in input pixels. Alpha is the coverage of that frame (antialiased over
-     * about one output pixel, `uScale` being the clip scale), so the clip's effects only act on
-     * the clip and the empty canvas stays black, as with a layer in a compositor. Outside the
+     * about one output pixel, `uScale` being the clip scale) times the input's own alpha (a
+     * composition's frame has transparent parts; video is opaque), so the clip's effects only act
+     * on the clip and the empty canvas stays black, as with a layer in a compositor. Outside the
      * frame the edge colour is kept so blurs do not pull in black.
      *
      * With `uFlatten` the result is composited onto black straight away (no effects follow);
@@ -120,10 +121,11 @@ void main() {
     vec2 inside = uContentHalf - abs(s);
     float c = clamp(min(inside.x, inside.y) * uScale + 0.5, 0.0, 1.0);
     vec2 cs = clamp(s, 0.5 - uContentHalf, uContentHalf - 0.5);
-    vec3 col = texture2D(uTex, cs / uSize + 0.5).rgb;
-    if (i == 0) first = col;
-    acc += col * c;
-    cov += c;
+    vec4 src = texture2D(uTex, cs / uSize + 0.5);
+    if (i == 0) first = src.rgb;
+    float w = c * src.a;
+    acc += src.rgb * w;
+    cov += w;
   }
   vec3 g = gradeColor(cov > 0.0001 ? acc / cov : first);
   float a = cov / uSamples * uOpacity;
@@ -185,8 +187,10 @@ void main() {
 """
 
     /**
-     * Overlay video, step 2: blends the layer (`uLayer`, straight alpha) over the frame below.
-     * `uMode` is [com.vvfx.core.model.BlendMode.ordinal].
+     * Overlay video, step 2: blends the layer (`uLayer`, straight alpha) over the frame below,
+     * which is opaque at the top level and may be transparent inside a composition (straight
+     * alpha too). `uMode` is [com.vvfx.core.model.BlendMode.ordinal]; the blend mode only acts
+     * where there is something below, as in a compositor.
      */
     const val BLEND = HEADER + """
 uniform sampler2D uLayer;
@@ -214,8 +218,13 @@ void main() {
   vec4 base = texture2D(uTex, vUv);
   vec4 layer = texture2D(uLayer, vUv);
   float a = clamp(layer.a * uOpacity, 0.0, 1.0);
-  vec3 r = blendColor(clamp(base.rgb, 0.0, 1.0), clamp(layer.rgb, 0.0, 1.0));
-  gl_FragColor = vec4(mix(base.rgb, r, a), base.a);
+  float ab = clamp(base.a, 0.0, 1.0);
+  vec3 b = clamp(base.rgb, 0.0, 1.0);
+  vec3 s = clamp(layer.rgb, 0.0, 1.0);
+  vec3 mixed = mix(s, blendColor(b, s), ab);
+  float ao = a + ab * (1.0 - a);
+  vec3 premul = a * mixed + (1.0 - a) * ab * b;
+  gl_FragColor = vec4(ao > 0.0001 ? premul / ao : b, ao);
 }
 """
 
@@ -388,18 +397,22 @@ void main() {
 }
 """
 
-    /** Composites a premultiplied text bitmap (uploaded top-row-first, hence the flip). */
+    /**
+     * Composites a premultiplied text bitmap (uploaded top-row-first, hence the flip) over the
+     * frame, which is straight alpha (opaque at the top level).
+     */
     const val OVERLAY = HEADER + """
 uniform sampler2D uOverlay;
 void main() {
   vec4 src = texture2D(uTex, vUv);
-  vec3 c = src.rgb;
   vec4 o = texture2D(uOverlay, vec2(vUv.x, 1.0 - vUv.y));
-  gl_FragColor = vec4(c * (1.0 - o.a) + o.rgb, 1.0);
+  float ab = clamp(src.a, 0.0, 1.0);
+  float ao = o.a + ab * (1.0 - o.a);
+  vec3 premul = o.rgb + src.rgb * ab * (1.0 - o.a);
+  gl_FragColor = vec4(ao > 0.0001 ? premul / ao : src.rgb, ao);
 }
 """
 
-    /** Every fragment shader, for offline validation. */
     // region Frame blending -------------------------------------------------------------------------
     //
     // A retimed clip's output time falls between two source frames, A (at or before) and B (after).
@@ -552,6 +565,7 @@ void main() {
 
     // endregion
 
+    /** Every fragment shader, for offline validation. */
     val all: Map<String, String>
         get() = mapOf(
             "copy" to COPY, "grade" to GRADE, "blur" to BLUR, "sharpen" to SHARPEN, "vignette" to VIGNETTE,

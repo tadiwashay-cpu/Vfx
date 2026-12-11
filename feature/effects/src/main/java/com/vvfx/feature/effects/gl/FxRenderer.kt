@@ -37,6 +37,11 @@ import kotlin.math.pow
  * Retimed clips with frame blending (the main clip included) are decoded here too: [FrameBlender]
  * keeps the two source frames around the output time and the plan mixes or warps them.
  *
+ * A compound clip's composition is drawn by the same plan, nested: its passes come first and
+ * leave a transparent canvas-sized layer that the parent places and blends like an overlay (or
+ * uses as its main picture). Every clip inside is decoded here, keyed by its path of compound
+ * clip ids so two instances of one composition never share a decoder.
+ *
  * Intermediate results live in a small pool of frame-sized textures that are recycled as soon as
  * no later pass reads them, so a long effect stack needs at most three or four extra textures.
  */
@@ -70,7 +75,9 @@ internal class FxRenderer(
     private val programs = HashMap<Kind, FxProgram>()
     private val targets = RenderTargetPool(useHdr)
     private val lutTextures = HashMap<String, Pair<Int, Int>>() // ref -> (texId, size)
-    private var overlay: OverlayTexture? = null
+    /** Text layers, per composition instance ("" is the top level). */
+    private val textTextures = HashMap<String, OverlayTexture>()
+    private val textLastUsed = HashMap<String, Long>()
     private val decoders = HashMap<String, VideoFrameDecoder>() // clip id -> decoder
     private val blender = FrameBlender(useHdr)
     /** Texture ids for this frame's negative registers: register -1 is index 0. */
@@ -119,8 +126,9 @@ internal class FxRenderer(
             targets.release()
             lutTextures.values.forEach { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
             lutTextures.clear()
-            overlay?.release()
-            overlay = null
+            textTextures.values.forEach { it.release() }
+            textTextures.clear()
+            textLastUsed.clear()
             decoders.values.forEach { it.release() }
             decoders.clear()
             blender.release()
@@ -137,45 +145,72 @@ internal class FxRenderer(
         val steps = mutableListOf<Step>()
         externals.clear()
         var next = 1
-        fun reg() = next++
+        compose(steps, recipe) { next++ }
+        return steps
+    }
+
+    /**
+     * Appends the passes that draw [recipe] and returns the register holding the result. At the
+     * top level the last pass appended is the final one, drawn to the output. A nested recipe (a
+     * composition shown by a compound clip) starts transparent and is never flattened, so its
+     * parent can place, grade and blend it like a layer.
+     */
+    private fun compose(steps: MutableList<Step>, recipe: FrameRecipe, reg: () -> Int): Int {
         val scale = min(width, height) / 1080f
         val time = recipe.timelineUs / 1_000_000f
+        val nested = recipe.nested
 
-        // 1. Transform, fade and primary grade, on the clip's own frame (always runs; identity
-        // values make it a copy). 2. The clip's effects, then onto black.
+        // 1. Transform, fade and primary grade, on the clip's own frame (always runs at the top
+        // level; identity values make it a copy). 2. The clip's effects, then onto black.
         val (contentHalfW, contentHalfH) = fitHalf(recipe.sourceWidth, recipe.sourceHeight)
         val mainInverse = inverseRows(recipe.transform, recipe.motionSamples)
         val mainOpacity = recipe.transform.opacity * recipe.fade
-        // A retimed main clip with frame blending replaces the incoming frame with its blend.
-        val mainInput = recipe.mainBlend?.let {
-            blendedFrame(steps, it.clipId, it.uri, it.sourceUs, it.mode, recipe.sourceWidth, recipe.sourceHeight, ::reg)
-        } ?: 0
-        var cur = reg()
-        val flattenNow = recipe.effects.isEmpty()
-        steps += gradeStep(mainInput, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow)
-        if (!flattenNow) {
-            cur = appendEffects(steps, recipe.effects, cur, scale, time, ::reg)
-            val flat = reg()
-            steps += Step(Kind.FLATTEN, intArrayOf(cur), flat) { _, _ -> }
-            cur = flat
+        // The incoming frame is the main clip's, unless the main picture is made here: a
+        // composition's frame, or a clip decoded here (retimed with frame blending, or inside a
+        // composition).
+        val mainInput: Int? = when {
+            recipe.mainComp != null -> compose(steps, recipe.mainComp!!, reg)
+            recipe.mainBlend != null -> recipe.mainBlend!!.let {
+                blendedFrame(steps, it.clipId, it.uri, it.sourceUs, it.mode, recipe.sourceWidth, recipe.sourceHeight, reg)
+            } ?: if (nested) null else 0
+            nested -> null
+            else -> 0
+        }
+        var cur: Int
+        if (mainInput == null) {
+            // Nothing on a composition's main layer here: start from transparent.
+            cur = external(fallbackTexture())
+        } else {
+            cur = reg()
+            val flattenNow = !nested && recipe.effects.isEmpty()
+            steps += gradeStep(mainInput, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow)
+            if (recipe.effects.isNotEmpty()) {
+                cur = appendEffects(steps, recipe.effects, cur, scale, time, reg)
+                if (!nested) {
+                    val flat = reg()
+                    steps += Step(Kind.FLATTEN, intArrayOf(cur), flat) { _, _ -> }
+                    cur = flat
+                }
+            }
         }
 
-        // 3. Overlay videos, bottom first: placed and graded on a transparent layer, then that
-        // layer's own effects, then blended onto what is below.
+        // 3. Overlay videos and compound clips, bottom first: placed and graded on a transparent
+        // layer, then that layer's own effects, then blended onto what is below.
         for (o in recipe.overlays) {
             val (fitHalfW, fitHalfH) = fitHalf(o.width, o.height)
             val t = o.transform
             val inverse = inverseRows(t, o.motionSamples)
-            val blended = if (o.frameBlend != FrameBlend.OFF) {
-                blendedFrame(steps, o.clipId, o.uri, o.sourceUs, o.frameBlend, o.width, o.height, ::reg)
-            } else {
-                null
+            val made = when {
+                o.comp != null -> compose(steps, o.comp!!, reg)
+                o.frameBlend != FrameBlend.OFF -> blendedFrame(steps, o.clipId, o.uri, o.sourceUs, o.frameBlend, o.width, o.height, reg)
+                else -> null
             }
-            val layer = if (blended != null) {
-                // The blend is letterboxed in the canvas like a main-clip frame, so the grade pass
-                // places it, on a transparent layer.
-                reg().also { steps += gradeStep(blended, it, o.grade, inverse, 1f, fitHalfW, fitHalfH, t.scale, flatten = false) }
+            val layer = if (made != null) {
+                // Made here, canvas-sized like a main-clip frame, so the grade pass places it,
+                // on a transparent layer.
+                reg().also { steps += gradeStep(made, it, o.grade, inverse, 1f, fitHalfW, fitHalfH, t.scale, flatten = false) }
             } else {
+                if (o.comp != null) continue
                 val decoder = overlayFrame(o) ?: continue
                 val texId = decoder.textureId
                 val st = decoder.transform.copyOf()
@@ -189,7 +224,7 @@ internal class FxRenderer(
                     }
                 }
             }
-            val layerOut = appendEffects(steps, o.effects, layer, scale, time, ::reg)
+            val layerOut = appendEffects(steps, o.effects, layer, scale, time, reg)
             val out = reg()
             val opacity = t.opacity * o.fade
             val mode = o.blend.ordinal.toFloat()
@@ -201,23 +236,30 @@ internal class FxRenderer(
             cur = out
         }
 
-        // 4. Adjustment layers in stacking order.
+        // 4. Adjustment layers in stacking order (inside a composition they act on it alone).
         for (adj in recipe.adjustments) {
             if (!adj.grade.isIdentity) {
                 val out = reg()
-                steps += gradeStep(cur, out, adj.grade, IDENTITY_ROWS, 1f, width / 2f, height / 2f, 1f, flatten = true)
+                steps += gradeStep(cur, out, adj.grade, IDENTITY_ROWS, 1f, width / 2f, height / 2f, 1f, flatten = !nested)
                 cur = out
             }
-            cur = appendEffects(steps, adj.effects, cur, scale, time, ::reg)
+            cur = appendEffects(steps, adj.effects, cur, scale, time, reg)
         }
 
         // 5. Text.
         if (recipe.texts.isNotEmpty()) {
-            val tex = overlayFor(recipe.texts)
+            val tex = overlayFor(recipe.instanceKey, recipe.texts)
             val out = reg()
             steps += Step(Kind.OVERLAY, intArrayOf(cur), out) { p, _ -> p.bindTexture("uOverlay", 1, tex) }
+            cur = out
         }
-        return steps
+        // The top level must end with a pass of its own, drawn to the output.
+        if (!nested && (steps.isEmpty() || steps.last().output != cur)) {
+            val out = reg()
+            steps += Step(Kind.COPY, intArrayOf(cur), out) { _, _ -> }
+            cur = out
+        }
+        return cur
     }
 
     /**
@@ -245,7 +287,8 @@ internal class FxRenderer(
             null
         } ?: return null
         val a = external(pair.texA)
-        if (pair.weight <= 0f) return a
+        // Without blending (a clip inside a composition), the frame at or before the time.
+        if (pair.weight <= 0f || mode == FrameBlend.OFF) return a
         val b = external(pair.texB)
         val out = reg()
         val weight = pair.weight
@@ -532,6 +575,12 @@ internal class FxRenderer(
 
     private fun evictIdleDecoders() {
         blender.evictIdle(frameCounter, IDLE_FRAMES)
+        if (textTextures.size > 1) {
+            textLastUsed.filter { (k, used) -> k.isNotEmpty() && frameCounter - used > IDLE_FRAMES }.keys.forEach { k ->
+                textTextures.remove(k)?.release()
+                textLastUsed.remove(k)
+            }
+        }
         if (decoders.isEmpty()) return
         val stale = decoders.entries.filter { frameCounter - it.value.lastUsed > IDLE_FRAMES }
         stale.forEach { (k, d) ->
@@ -554,9 +603,10 @@ internal class FxRenderer(
         return dummyTexture
     }
 
-    private fun overlayFor(texts: List<TextDraw>): Int {
-        val o = overlay?.takeIf { it.width == width && it.height == height }
-            ?: OverlayTexture(width, height).also { overlay?.release(); overlay = it }
+    private fun overlayFor(instanceKey: String, texts: List<TextDraw>): Int {
+        val o = textTextures[instanceKey]?.takeIf { it.width == width && it.height == height }
+            ?: OverlayTexture(width, height).also { textTextures.put(instanceKey, it)?.release() }
+        textLastUsed[instanceKey] = frameCounter
         return o.update(texts, textEngine)
     }
 
@@ -567,8 +617,8 @@ internal class FxRenderer(
         /** Matches the `uRows[32]` array size in the shaders. */
         const val MAX_MOTION_SAMPLES = 16
         val IDENTITY_ROWS = InverseRows(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f), 1)
-        /** Overlay decoders open at once; hardware decoders are a limited resource. */
-        const val MAX_DECODERS = 4
+        /** Decoders open at once (overlays, retimed clips, clips inside compositions); hardware decoders are limited. */
+        const val MAX_DECODERS = 6
         /** Release a decoder after this many output frames without its overlay on screen. */
         const val IDLE_FRAMES = 90L
     }

@@ -10,10 +10,9 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
 import com.vvfx.core.model.ColorGrade
 import com.vvfx.core.model.ColorWheel
-import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.GradeSlider
 import com.vvfx.core.model.LutRef
-import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.gradeOrNull
 import com.vvfx.core.ui.R as UiR
 import com.vvfx.core.ui.dp
 import com.vvfx.core.ui.setChoices
@@ -164,11 +163,7 @@ class ColorPanel(
 
     override fun bind(state: EditorState, positionUs: Long) {
         val target = vm.gradeTarget(state.project)
-        val grade = when (target) {
-            is MediaClip -> target.grade
-            is EffectClip -> target.grade
-            else -> null
-        }
+        val grade = target?.gradeOrNull
         targetId = target?.id
         if (target == null || grade == null) {
             empty.visibility = View.VISIBLE

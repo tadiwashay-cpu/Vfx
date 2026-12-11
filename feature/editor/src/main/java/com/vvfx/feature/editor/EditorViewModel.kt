@@ -16,6 +16,9 @@ import com.vvfx.core.model.BlendMode
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.ColorGrade
+import com.vvfx.core.model.CompClip
+import com.vvfx.core.model.Compositions
+import com.vvfx.core.model.Precompose
 import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.ExportPreset
@@ -37,7 +40,10 @@ import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.effectsOrNull
 import com.vvfx.core.model.keyframeTimes
 import com.vvfx.core.model.transformOrNull
+import com.vvfx.core.model.withEffects
+import com.vvfx.core.model.withGrade
 import com.vvfx.core.model.withTransform
+import com.vvfx.core.model.gradeOrNull
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.ProjectRepository
 import com.vvfx.core.model.TextAnimation
@@ -80,8 +86,19 @@ enum class PanelKind(val title: String) {
 }
 
 data class EditorState(
+    /** What the editor shows and edits: the whole project, or the composition open at the end of [compPath]. */
     val project: Project? = null,
+    /** The whole project (what is saved and exported). */
+    val root: Project? = null,
+    /** Compound clip ids leading to the open composition, outermost first; empty at the top. */
+    val compPath: List<String> = emptyList(),
+    /** Names along the path bar: the project, then each open composition. */
+    val pathNames: List<String> = emptyList(),
     val selectedClipId: String? = null,
+    /** Select mode: taps pick several clips and whole layers, for precomposing. */
+    val selectMode: Boolean = false,
+    val pickedClipIds: Set<String> = emptySet(),
+    val pickedLayerIds: Set<String> = emptySet(),
     /** The open bottom-half panel, or null when the tool bar is showing. */
     val panel: PanelKind? = null,
     val canUndo: Boolean = false,
@@ -94,6 +111,9 @@ data class EditorState(
     val graphLayerId: String? = null,
 ) {
     val selectedClip: Clip? get() = selectedClipId?.let { project?.clip(it) }
+
+    /** True while a composition is open. */
+    val inComp: Boolean get() = compPath.isNotEmpty()
 }
 
 /**
@@ -151,28 +171,50 @@ class EditorViewModel @Inject constructor(
 
     // region Core edit plumbing ---------------------------------------------------------------------
 
-    private fun publish(p: Project, selected: String? = _state.value.selectedClipId) {
+    /**
+     * Shows [root]: the composition at the end of the open path (cut where it no longer
+     * resolves, after an undo for example) becomes the edited project.
+     */
+    private fun publish(root: Project, selected: String? = _state.value.selectedClipId, path: List<String> = _state.value.compPath) {
         val h = history
-        val sel = selected?.takeIf { p.clip(it) != null }
-        _state.update {
-            it.copy(
-                project = p,
+        val views = Compositions.views(root, path)
+        val valid = path.take(views.size - 1)
+        val view = views.last()
+        val sel = selected?.takeIf { view.clip(it) != null }
+        _state.update { st ->
+            st.copy(
+                project = view,
+                root = root,
+                compPath = valid,
+                pathNames = views.map { it.name },
                 selectedClipId = sel,
+                pickedClipIds = st.pickedClipIds.filterTo(HashSet()) { view.clip(it) != null },
+                pickedLayerIds = st.pickedLayerIds.filterTo(HashSet()) { view.layer(it) != null },
                 canUndo = h?.canUndo == true,
                 canRedo = h?.canRedo == true,
             )
         }
-        player.setProject(p)
+        player.setProject(view)
     }
 
     /**
-     * Applies [block] to the project. Returning null rejects the edit (the UI snaps back).
-     * Non-final edits are live previews computed from the gesture's starting project.
+     * Applies [block] to the project (the open composition, inside one). Returning null rejects
+     * the edit (the UI snaps back). Non-final edits are live previews computed from the
+     * gesture's starting project.
      */
     fun edit(final: Boolean = true, select: String? = _state.value.selectedClipId, block: (Project) -> Project?) {
+        val path = _state.value.compPath
+        editRoot(final, select) { root -> Compositions.edit(root, path, block) }
+    }
+
+    /**
+     * Applies [block] to the whole project, whatever composition is open. Compositions nothing
+     * shows any more are dropped on final edits (undo brings them back).
+     */
+    private fun editRoot(final: Boolean = true, select: String? = _state.value.selectedClipId, block: (Project) -> Project?) {
         val h = history ?: return
         val base = liveBase ?: h.present
-        val next = block(base)
+        val next = block(base)?.let { if (final) Compositions.prune(it) else it }
         if (next == null) {
             liveBase = null
             publish(base)
@@ -229,10 +271,147 @@ class EditorViewModel @Inject constructor(
 
     private suspend fun save() {
         val p = history?.present ?: return
-        val thumb = (p.mainLayer.clips.minByOrNull { it.startUs } as? MediaClip)?.uri
+        val thumb = firstVideoUri(p)
         runCatching {
             withContext(Dispatchers.IO) { repository.save(p.copy(updatedAt = System.currentTimeMillis()), thumb) }
         }.onFailure { _messages.tryEmit("Couldn't save the project: ${it.message}") }
+    }
+
+    /** The first video the project shows, looking into compound clips, for the project's thumbnail. */
+    private fun firstVideoUri(p: Project, depth: Int = 0): String? {
+        val first = p.mainLayer.clips.minByOrNull { it.startUs } ?: return null
+        return when (first) {
+            is MediaClip -> first.uri
+            is CompClip -> if (depth < Compositions.MAX_DEPTH) Compositions.view(p, first.compId)?.let { firstVideoUri(it, depth + 1) } else null
+            else -> null
+        }
+    }
+
+    // endregion
+
+    // region Compositions -------------------------------------------------------------------------
+
+    /** Opens compound clip [clipId]'s composition as the edited timeline, keeping the playhead on the same frame. */
+    fun openComp(clipId: String) {
+        val view = project ?: return
+        val clip = view.clip(clipId) as? CompClip ?: return
+        val path = _state.value.compPath
+        if (path.size + 1 >= Compositions.MAX_DEPTH) {
+            _messages.tryEmit("Compositions can nest ${Compositions.MAX_DEPTH - 1} deep")
+            return
+        }
+        val root = history?.present ?: return
+        val inner = Compositions.view(view, clip.compId) ?: return
+        val t = Compositions.toCompTime(clip, positionUs.coerceIn(clip.startUs, clip.endUs - 1)).coerceIn(0, inner.durationUs)
+        player.pause()
+        liveBase = null
+        exitSelectMode()
+        _state.update { it.copy(panel = null, graphLayerId = null) }
+        publish(root, selected = null, path = path + clipId)
+        player.seekTo(t)
+    }
+
+    /** Goes up [levels] compositions (to the project with [levels] = the path length), selecting the compound clip left. */
+    fun closeComp(levels: Int = 1) {
+        val path = _state.value.compPath
+        if (path.isEmpty() || levels <= 0) return
+        val root = history?.present ?: return
+        val views = Compositions.views(root, path)
+        var t = positionUs
+        val keep = (path.size - levels).coerceAtLeast(0)
+        for (i in path.size - 1 downTo keep) {
+            val clip = views[i].clip(path[i]) as? CompClip ?: break
+            t = Compositions.toParentTime(clip, t).coerceIn(clip.startUs, maxOf(clip.startUs, clip.endUs - 1))
+        }
+        player.pause()
+        liveBase = null
+        exitSelectMode()
+        _state.update { it.copy(panel = null, graphLayerId = null) }
+        publish(root, selected = path[keep], path = path.take(keep))
+        player.seekTo(t)
+    }
+
+    /** Opens the path bar's entry [index] (0 is the project). */
+    fun goToPathLevel(index: Int) = closeComp(_state.value.compPath.size - index)
+
+    /** Renames the open composition (and the compound clips still showing its old name). */
+    fun renameComp(name: String) {
+        val n = name.trim().ifBlank { return }
+        val path = _state.value.compPath
+        val view = project ?: return
+        if (path.isEmpty()) return
+        val oldName = view.name
+        val compId = view.id
+        editRoot { root ->
+            val renamed = Compositions.edit(root, path) { it.copy(name = n) } ?: return@editRoot null
+            Compositions.renameClips(renamed, compId, oldName, n)
+        }
+    }
+
+    /** Sets the open composition's length; it can't be shorter than its main layer. */
+    fun setCompDuration(us: Long) {
+        val view = project ?: return
+        if (!view.isCompView) return
+        if (us < view.mainEndUs) _messages.tryEmit("A composition is at least as long as its main track")
+        edit { TimelineEditor.setCompDuration(it, maxOf(us, view.mainEndUs, MIN_CLIP_US)) }
+    }
+
+    fun toggleSelectMode() {
+        if (_state.value.selectMode) {
+            exitSelectMode()
+            return
+        }
+        val sel = _state.value.selectedClipId
+        _state.update { it.copy(selectMode = true, pickedClipIds = setOfNotNull(sel), pickedLayerIds = emptySet(), panel = null, graphLayerId = null) }
+        _messages.tryEmit("Select: tap clips, or layer names for whole layers, then Precompose")
+    }
+
+    fun exitSelectMode() {
+        if (!_state.value.selectMode) return
+        _state.update { it.copy(selectMode = false, pickedClipIds = emptySet(), pickedLayerIds = emptySet()) }
+    }
+
+    fun togglePickedClip(clipId: String) = _state.update { st ->
+        st.copy(pickedClipIds = if (clipId in st.pickedClipIds) st.pickedClipIds - clipId else st.pickedClipIds + clipId)
+    }
+
+    fun togglePickedLayer(layerId: String) = _state.update { st ->
+        st.copy(pickedLayerIds = if (layerId in st.pickedLayerIds) st.pickedLayerIds - layerId else st.pickedLayerIds + layerId)
+    }
+
+    /** What Precompose would take: the picks in select mode, else the selected clip. */
+    fun precomposeTargets(): Pair<Set<String>, Set<String>> {
+        val st = _state.value
+        return if (st.selectMode) st.pickedClipIds to st.pickedLayerIds else setOfNotNull(st.selectedClipId) to emptySet()
+    }
+
+    fun canLeaveAttributes(clipIds: Set<String>, layerIds: Set<String>): Boolean =
+        project?.let { Precompose.canLeaveAttributes(it, clipIds, layerIds) } ?: false
+
+    fun nextCompName(): String = project?.let(Compositions::nextName) ?: "Precomp 1"
+
+    /** Moves [clipIds] and the whole layers [layerIds] into a new composition. */
+    fun precompose(clipIds: Set<String>, layerIds: Set<String>, name: String, leaveAttributes: Boolean) {
+        if (clipIds.isEmpty() && layerIds.isEmpty()) {
+            _messages.tryEmit("Select clips, or tap Select to pick several clips or whole layers")
+            return
+        }
+        var made: String? = null
+        val n = name.trim().ifBlank { nextCompName() }
+        edit { view ->
+            when (val r = Precompose.precompose(view, clipIds, layerIds, n, leaveAttributes)) {
+                is Precompose.Result.Done -> r.project.also { made = r.clipId }
+                is Precompose.Result.Refused -> {
+                    _messages.tryEmit(r.reason)
+                    null
+                }
+            }
+        }
+        made?.let { id ->
+            exitSelectMode()
+            select(id)
+            _messages.tryEmit("Precomposed into $n. Double-tap it to open.")
+        }
     }
 
     // endregion
@@ -368,7 +547,13 @@ class EditorViewModel @Inject constructor(
     fun isOverlay(clipId: String, p: Project? = project): Boolean =
         p?.layerOf(clipId)?.let { it.type == LayerType.VIDEO && !it.isMain } == true
 
-    fun setBlendMode(clipId: String, mode: BlendMode) = editClip(clipId) { c -> if (c is MediaClip) c.copy(blendMode = mode) else c }
+    fun setBlendMode(clipId: String, mode: BlendMode) = editClip(clipId) { c ->
+        when (c) {
+            is MediaClip -> c.copy(blendMode = mode)
+            is CompClip -> c.copy(blendMode = mode)
+            else -> c
+        }
+    }
 
     fun importAudio(uri: Uri) {
         viewModelScope.launch {
@@ -565,13 +750,15 @@ class EditorViewModel @Inject constructor(
 
     fun toggleLayerSolo(layerId: String) = edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(solo = !it.solo) } }
 
-    fun setMasterVolume(volume: Float, final: Boolean) = edit(final) { it.copy(masterVolume = volume) }
+    fun setMasterVolume(volume: Float, final: Boolean) = editRoot(final) { it.copy(masterVolume = volume) }
 
-    fun setCanvas(canvas: Canvas) = edit { it.copy(canvas = canvas) }
+    /** The canvas belongs to the whole project; compositions use it too. */
+    fun setCanvas(canvas: Canvas) = editRoot { it.copy(canvas = canvas) }
 
+    /** Renames the project. */
     fun rename(name: String) {
         val n = name.trim().ifBlank { return }
-        edit { it.copy(name = n) }
+        editRoot { it.copy(name = n) }
     }
 
     // endregion
@@ -708,16 +895,24 @@ class EditorViewModel @Inject constructor(
         when (c) {
             is MediaClip -> c.copy(volume = volume)
             is AudioClip -> c.copy(volume = volume)
+            is CompClip -> c.copy(volume = volume)
             else -> c
         }
     }
 
-    fun setClipMuted(clipId: String, muted: Boolean) = editClip(clipId) { c -> if (c is MediaClip) c.copy(muted = muted) else c }
+    fun setClipMuted(clipId: String, muted: Boolean) = editClip(clipId) { c ->
+        when (c) {
+            is MediaClip -> c.copy(muted = muted)
+            is CompClip -> c.copy(muted = muted)
+            else -> c
+        }
+    }
 
     fun setFade(clipId: String, fadeIn: Boolean, us: Long, final: Boolean) = editClip(clipId, final) { c ->
         when (c) {
             is MediaClip -> if (fadeIn) c.copy(fadeInUs = us) else c.copy(fadeOutUs = us)
             is AudioClip -> if (fadeIn) c.copy(fadeInUs = us) else c.copy(fadeOutUs = us)
+            is CompClip -> if (fadeIn) c.copy(fadeInUs = us) else c.copy(fadeOutUs = us)
             else -> c
         }
     }
@@ -737,6 +932,7 @@ class EditorViewModel @Inject constructor(
             when (c) {
                 is EffectClip -> c.copy(name = n)
                 is NullClip -> c.copy(name = n)
+                is CompClip -> c.copy(name = n)
                 else -> c
             }
         }
@@ -756,24 +952,16 @@ class EditorViewModel @Inject constructor(
     fun gradeTarget(p: Project? = project): Clip? {
         p ?: return null
         val sel = _state.value.selectedClipId?.let(p::clip)
-        if (sel is MediaClip || sel is EffectClip) return sel
-        return p.mainClipAt(positionUs)
+        if (sel is MediaClip || sel is EffectClip || sel is CompClip) return sel
+        return p.mainVisualAt(positionUs)
     }
 
     fun editGrade(clipId: String, final: Boolean = true, block: (ColorGrade) -> ColorGrade) = editClip(clipId, final) { c ->
-        when (c) {
-            is MediaClip -> c.copy(grade = block(c.grade))
-            is EffectClip -> c.copy(grade = block(c.grade))
-            else -> c
-        }
+        c.gradeOrNull?.let { c.withGrade(block(it)) } ?: c
     }
 
     fun editEffects(clipId: String, final: Boolean = true, block: (List<Effect>) -> List<Effect>) = editClip(clipId, final) { c ->
-        when (c) {
-            is MediaClip -> c.copy(effects = block(c.effects))
-            is EffectClip -> c.copy(effects = block(c.effects))
-            else -> c
-        }
+        c.effectsOrNull?.let { c.withEffects(block(it)) } ?: c
     }
 
     fun addEffect(clipId: String, type: EffectType) = editEffects(clipId) { EffectStack.add(it, type, Ids.new()) }

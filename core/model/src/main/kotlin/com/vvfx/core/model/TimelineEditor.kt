@@ -78,7 +78,7 @@ object TimelineEditor {
      */
     fun addClip(project: Project, type: LayerType, clip: Clip, newId: () -> String = Ids::new): Project {
         if (type == LayerType.VIDEO) {
-            require(clip is MediaClip) { "Only media clips go on video layers" }
+            require(clip is MediaClip || clip is CompClip) { "Only video and compound clips go on video layers" }
             return addOverlay(project, clip, newId)
         }
         val target = project.layers.firstOrNull { it.type == type && !it.locked && it.isFree(clip.startUs, clip.endUs) }
@@ -94,7 +94,7 @@ object TimelineEditor {
      * Places a video on an overlay layer above the main one: the topmost overlay layer with room
      * at its time range, or a new layer on top of the video layers.
      */
-    fun addOverlay(project: Project, clip: MediaClip, newId: () -> String = Ids::new): Project {
+    fun addOverlay(project: Project, clip: Clip, newId: () -> String = Ids::new): Project {
         val target = project.layers.firstOrNull {
             it.type == LayerType.VIDEO && !it.isMain && !it.locked && it.isFree(clip.startUs, clip.endUs)
         }
@@ -209,6 +209,17 @@ object TimelineEditor {
             is AudioClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = false).let { (inUs, outUs, start) ->
                 clip.copy(trimInUs = inUs, trimOutUs = outUs, startUs = start)
             }
+            is CompClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = layer.isMain).let { (inUs, outUs, start) ->
+                val deltaIn = inUs - clip.trimInUs
+                val newDuration = outUs - inUs
+                clip.copy(
+                    trimInUs = inUs,
+                    trimOutUs = outUs,
+                    startUs = start,
+                    transform = clip.transform.map { it.shiftedAndClipped(-deltaIn, newDuration) },
+                    effects = EffectStack.shiftedAndClipped(clip.effects, -deltaIn, newDuration),
+                )
+            }
             is TextClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) ->
                 val delta = start - clip.startUs
                 clip.copy(startUs = start, durationUs = dur, transform = clip.transform.map { it.shiftedAndClipped(-delta, dur) })
@@ -239,8 +250,8 @@ object TimelineEditor {
 
     /** Trims in source time: timeline moves of the edge are converted at the clip's speed. */
     private fun trimSource(clip: Clip, edge: TrimEdge, edgeUs: Long, sourceDur: Long, ripple: Boolean): SourceTrim {
-        val inUs = when (clip) { is MediaClip -> clip.trimInUs; is AudioClip -> clip.trimInUs; else -> 0 }
-        val outUs = when (clip) { is MediaClip -> clip.trimOutUs; is AudioClip -> clip.trimOutUs; else -> clip.durationUs }
+        val inUs = when (clip) { is MediaClip -> clip.trimInUs; is AudioClip -> clip.trimInUs; is CompClip -> clip.trimInUs; else -> 0 }
+        val outUs = when (clip) { is MediaClip -> clip.trimOutUs; is AudioClip -> clip.trimOutUs; is CompClip -> clip.trimOutUs; else -> clip.durationUs }
         val speed = (clip as? Retimed)?.speed ?: 1f
         val minSource = Speed.sourceSpan(MIN_CLIP_US, speed).coerceAtLeast(1)
         return when (edge) {
@@ -356,6 +367,19 @@ object TimelineEditor {
             )
             is AudioClip -> clip.copy(trimOutUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed), fadeOutUs = 0) to
                 clip.copy(id = rightId, startUs = atUs, trimInUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed), fadeInUs = 0)
+            is CompClip -> clip.copy(
+                trimOutUs = clip.trimInUs + offset,
+                fadeOutUs = 0,
+                transform = clip.transform.map { it.shiftedAndClipped(0, offset) },
+                effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset),
+            ) to clip.copy(
+                id = rightId,
+                startUs = atUs,
+                trimInUs = clip.trimInUs + offset,
+                fadeInUs = 0,
+                transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) },
+                effects = EffectStack.withFreshIds(EffectStack.shiftedAndClipped(clip.effects, -offset, clip.durationUs - offset), newId),
+            )
             is TextClip -> clip.copy(durationUs = offset, transform = clip.transform.map { it.shiftedAndClipped(0, offset) }) to
                 clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) })
             is EffectClip -> clip.copy(durationUs = offset, effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset)) to
@@ -397,6 +421,7 @@ object TimelineEditor {
             is TextClip -> clip.copy(id = id, startUs = clip.endUs)
             is EffectClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
             is NullClip -> clip.copy(id = id, startUs = clip.endUs, name = "${clip.name} copy")
+            is CompClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
         }
         if (layer.isMain) {
             val sorted = layer.clips.sortedBy { it.startUs }.toMutableList()
@@ -481,6 +506,14 @@ object TimelineEditor {
     /** The bookmark within [toleranceUs] of [timeUs], if any. */
     fun bookmarkNear(project: Project, timeUs: Long, toleranceUs: Long): Bookmark? =
         project.bookmarks.filter { abs(it.timeUs - timeUs) <= toleranceUs }.minByOrNull { abs(it.timeUs - timeUs) }
+
+    // endregion
+
+    // region Compositions -----------------------------------------------------------------------------
+
+    /** Sets the length of a composition opened for editing ([project] is its view). */
+    fun setCompDuration(project: Project, durationUs: Long): Project =
+        if (!project.isCompView) project else project.copy(viewDurationUs = durationUs.coerceAtLeast(MIN_CLIP_US))
 
     // endregion
 
