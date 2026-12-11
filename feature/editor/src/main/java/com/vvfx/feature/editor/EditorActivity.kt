@@ -54,6 +54,7 @@ import com.vvfx.core.ui.pressScale
 import com.vvfx.feature.editor.panels.AudioPanel
 import com.vvfx.feature.editor.panels.ColorPanel
 import com.vvfx.feature.editor.panels.EditorPanel
+import com.vvfx.feature.editor.panels.GraphPanel
 import com.vvfx.feature.editor.panels.EffectsPanel
 import com.vvfx.feature.editor.panels.PropertiesPanel
 import com.vvfx.feature.editor.panels.SwatchRow
@@ -278,6 +279,7 @@ class EditorActivity : AppCompatActivity() {
                 pickLut.launch(arrayOf("*/*"))
             },
             PanelKind.AUDIO to AudioPanel(this, vm) { pickAudio.launch(arrayOf("audio/*")) },
+            PanelKind.GRAPH to GraphPanel(this, vm),
         )
         panels.values.forEach { panel ->
             panel.visibility = View.GONE
@@ -425,7 +427,7 @@ class EditorActivity : AppCompatActivity() {
             LayerSwitch.VISIBILITY -> vm.toggleLayer(layerId)
             LayerSwitch.MOTION_BLUR -> vm.toggleMotionBlur(layerId)
             LayerSwitch.FRAME_BLEND -> vm.cycleFrameBlend(layerId)
-            LayerSwitch.GRAPH -> message("The graph editor is coming in the next build")
+            LayerSwitch.GRAPH -> vm.openGraph(layerId)
         }
     }
 
@@ -494,7 +496,9 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun titleFor(kind: PanelKind, s: EditorState): String =
-        if (kind != PanelKind.PROPERTIES) {
+        if (kind == PanelKind.GRAPH) {
+            s.selectedClip?.let { "Graph · ${it.displayName}" } ?: kind.title
+        } else if (kind != PanelKind.PROPERTIES) {
             kind.title
         } else {
             when (s.selectedClip) {
@@ -524,6 +528,7 @@ class EditorActivity : AppCompatActivity() {
         busy.visibility = if (s.busy) View.VISIBLE else View.GONE
 
         timeline.setProject(p, s.selectedClipId)
+        timeline.graphLayerId = if (s.panel == PanelKind.GRAPH) s.graphLayerId else null
         val pos = vm.positionUs
         preview.setTransformMode(s.transformMode)
         preview.bind(p, pos, s.selectedClipId)

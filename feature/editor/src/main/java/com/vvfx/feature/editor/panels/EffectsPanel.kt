@@ -72,6 +72,7 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
         keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_prev, "Previous keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = false) } })
         keyframeBar.addView(keyframeInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_next, "Next keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = true) } })
+        keyframeBar.addView(context.iconButton(UiR.drawable.ic_graph, "Graph editor") { targetId?.let { vm.openGraphForClip(it) } })
         keyframeInfo.gravity = Gravity.CENTER
         content.addView(keyframeBar)
         content.addView(stackEmpty)

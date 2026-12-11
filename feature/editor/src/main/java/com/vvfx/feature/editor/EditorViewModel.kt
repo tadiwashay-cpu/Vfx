@@ -6,7 +6,12 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.vvfx.core.model.AnimatableProperty
 import com.vvfx.core.model.AudioClip
+import com.vvfx.core.model.ClipProperties
+import com.vvfx.core.model.KeyframeEase
+import com.vvfx.core.model.PropertyRef
+import com.vvfx.core.model.TemporalEase
 import com.vvfx.core.model.BlendMode
 import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.Clip
@@ -71,6 +76,7 @@ enum class PanelKind(val title: String) {
     EFFECTS("Effects"),
     COLOR("Color"),
     AUDIO("Audio"),
+    GRAPH("Graph editor"),
 }
 
 data class EditorState(
@@ -84,6 +90,8 @@ data class EditorState(
     val busy: Boolean = false,
     /** Transform mode: dragging on the preview moves, scales and rotates the selected clip. Off, touches only select. */
     val transformMode: Boolean = false,
+    /** The layer whose graph switch is lit while the graph editor is open. */
+    val graphLayerId: String? = null,
 ) {
     val selectedClip: Clip? get() = selectedClipId?.let { project?.clip(it) }
 }
@@ -244,7 +252,7 @@ class EditorViewModel @Inject constructor(
         if ((kind == PanelKind.EFFECTS || kind == PanelKind.COLOR) && _state.value.selectedClipId == null) {
             gradeTarget()?.let { select(it.id) }
         }
-        _state.update { it.copy(panel = kind) }
+        _state.update { it.copy(panel = kind, graphLayerId = if (kind == PanelKind.GRAPH) it.graphLayerId else null) }
     }
 
     fun toggleTransformMode() {
@@ -253,7 +261,37 @@ class EditorViewModel @Inject constructor(
         _messages.tryEmit(if (on) "Transform on: drag the selected clip in the preview to move it, pinch to scale and rotate" else "Transform off: the preview only selects")
     }
 
-    fun closePanel() = _state.update { it.copy(panel = null) }
+    fun closePanel() = _state.update { it.copy(panel = null, graphLayerId = null) }
+
+    /**
+     * Opens the graph editor for a layer (the graph switch in its header). It shows the selected
+     * clip if it is on that layer, else the clip under the playhead, else the first clip with
+     * keyframes, else the first clip.
+     */
+    fun openGraph(layerId: String) {
+        val p = project ?: return
+        val layer = p.layer(layerId) ?: return
+        if (_state.value.panel == PanelKind.GRAPH && _state.value.graphLayerId == layerId) {
+            closePanel()
+            return
+        }
+        val clips = layer.clips.sortedBy { it.startUs }
+        val clip = clips.firstOrNull { it.id == _state.value.selectedClipId }
+            ?: clips.firstOrNull { positionUs in it.startUs until it.endUs }
+            ?: clips.firstOrNull { ClipProperties.animated(it).isNotEmpty() }
+            ?: clips.firstOrNull()
+        if (clip == null) {
+            _messages.tryEmit("This layer has no clips to graph")
+            return
+        }
+        _state.update { it.copy(selectedClipId = clip.id, panel = PanelKind.GRAPH, graphLayerId = layerId) }
+    }
+
+    /** Opens the graph editor for a clip (the graph button in its properties). */
+    fun openGraphForClip(clipId: String) {
+        val layer = project?.layerOf(clipId) ?: return
+        _state.update { it.copy(selectedClipId = clipId, panel = PanelKind.GRAPH, graphLayerId = layer.id) }
+    }
 
     fun seekTo(us: Long) = player.seekTo(us)
 
@@ -604,6 +642,39 @@ class EditorViewModel @Inject constructor(
         if (sel == null) select(target.id)
         toggleAllKeyframes(target.id)
     }
+
+    // region Graph editor ----------------------------------------------------------------------------
+
+    /** Edits one animated property of a clip (graph editor drags are live until [final]). */
+    private fun editProperty(clipId: String, ref: PropertyRef, final: Boolean, block: (AnimatableProperty) -> AnimatableProperty) =
+        editClip(clipId, final) { c ->
+            val prop = ClipProperties.get(c, ref) ?: return@editClip c
+            ClipProperties.set(c, ref, block(prop))
+        }
+
+    /** Moves keyframe [index] in time and value; it stays between its neighbours. */
+    fun moveGraphKeyframe(clipId: String, ref: PropertyRef, index: Int, timeUs: Long, value: Float, final: Boolean) {
+        val c = project?.clip(clipId) ?: return
+        val t = timeUs.coerceIn(0L, c.durationUs)
+        editProperty(clipId, ref, final) { it.moveKeyframe(index, t, value) }
+    }
+
+    /** Sets the incoming or outgoing speed and influence of keyframe [index]. */
+    fun setGraphEase(clipId: String, ref: PropertyRef, index: Int, outgoing: Boolean, ease: TemporalEase, final: Boolean) =
+        editProperty(clipId, ref, final) { if (outgoing) it.withOutEase(index, ease.clamped()) else it.withInEase(index, ease.clamped()) }
+
+    /** Applies an ease preset (Easy ease, Ease in, Linear, Hold...) to keyframe [index]. */
+    fun applyGraphEase(clipId: String, ref: PropertyRef, index: Int, kind: KeyframeEase) =
+        editProperty(clipId, ref, final = true) { it.applyEase(index, kind) }
+
+    /** Deletes keyframe [index]; the property keeps that keyframe's value if it was the last one. */
+    fun deleteGraphKeyframe(clipId: String, ref: PropertyRef, index: Int) =
+        editProperty(clipId, ref, final = true) { p ->
+            val k = p.keyframes.getOrNull(index) ?: return@editProperty p
+            if (p.keyframes.size == 1) p.copy(value = k.value, keyframes = emptyList()) else p.copy(keyframes = p.keyframes.filterIndexed { i, _ -> i != index })
+        }
+
+    // endregion
 
     /** Moves the playhead to the previous/next keyframe of the clip. */
     fun jumpKeyframe(clipId: String, forward: Boolean) {

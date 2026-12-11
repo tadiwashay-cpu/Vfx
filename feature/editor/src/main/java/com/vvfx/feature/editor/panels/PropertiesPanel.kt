@@ -400,6 +400,7 @@ class PropertiesPanel(
         val allKf = context.iconButton(UiR.drawable.ic_keyframe, "Keyframe all properties") { vm.toggleAllKeyframes(clipId) }
         head.addView(allKf)
         head.addView(context.iconButton(UiR.drawable.ic_keyframe_next, "Next keyframe") { vm.jumpKeyframe(clipId, forward = true) })
+        head.addView(context.iconButton(UiR.drawable.ic_graph, "Graph editor") { vm.openGraphForClip(clipId) })
         head.addView(context.iconButton(UiR.drawable.ic_reset, "Reset transform") { vm.resetTransform(clipId) })
         content.addView(head)
 
@@ -414,7 +415,7 @@ class PropertiesPanel(
         }
 
         val easingLabel = context.sectionLabel("Easing (keyframe at playhead)")
-        val easings = Easing.entries
+        val easings = Easing.presets
         val (easingRow, easingGroup) = context.chipRow(easings.map { it.label }, 0) { vm.setEasing(clipId, easings[it]) }
         content.addView(easingLabel)
         content.addView(easingRow)

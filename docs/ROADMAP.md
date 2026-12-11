@@ -4,15 +4,15 @@ VVFX aims to bring the desktop compositor workflow (After Effects style) to phon
 
 ## 0. Editor work in progress
 
-Done in this round: playhead at the screen centre; preview Transform mode; effects run on the clip's own frame; keyframes on effect settings; clearer selection; layer switches (graph, motion blur, frame blending, visibility); motion blur.
+Done in this round: playhead at the screen centre; preview Transform mode; effects run on the clip's own frame; keyframes on effect settings; clearer selection; layer switches (graph, motion blur, frame blending, visibility); motion blur; the graph editor (value and speed graphs with bezier handles).
 
 Next, in this order:
 
-1. **Graph editor**: value and speed graphs with bezier keyframe handles, opened from a layer's graph switch.
-2. **Clip speed and frame blending**: constant speed per clip, then Frame mix and Pixel motion for the frame blending switch.
-3. **Precompose**: turn selected clips or layers into a compound clip that can be opened and edited, with its own transform, effects and motion blur.
-4. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
-5. **Tablets**: a landscape layout for large screens.
+1. **Clip speed and frame blending**: constant speed per clip, then Frame mix and Pixel motion for the frame blending switch.
+2. **Precompose**: turn selected clips or layers into a compound clip that can be opened and edited, with its own transform, effects and motion blur.
+3. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
+4. **Tablets**: a landscape layout for large screens.
+5. **Graph editor extras**: several properties overlaid at once, box-select of keyframes, and separate position X/Y versus a combined motion path.
 
 Section 1 covers the effects the owner asked for after the first builds. Section 2 lists what is still open from the original VVFX plan.
 

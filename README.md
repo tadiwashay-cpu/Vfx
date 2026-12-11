@@ -17,6 +17,7 @@ VVFX is a compositing video editor for Android phones and tablets, modelled on d
 | Overlays | Extra video layers above the main one, picture-in-picture by default (Overlay tool). Each overlay has its own transform and keyframes, parent null, grade, effect stack and blend mode: Normal, Screen, Multiply, Overlay, Add, Lighten, Darken, Difference or Soft light. Its sound plays through its layer's mixer strip, and Extract audio works on it too. Drag videos between the main layer and overlay layers on the timeline; tap an overlay on the preview to select it. |
 | Preview | SurfaceView plus ExoPlayer, with the GL effect chain applied live. Tapping selects a clip. Move and pinch-rotate-scale on the canvas only work in Transform mode (the button in the preview's corner), so the picture never slides by accident; snapping to the centre and to 90° comes with haptics. |
 | Keyframes | Position, scale, rotation and opacity can be keyframed, and so can every continuous effect setting (the diamond next to each slider; long-press it to stop animating). The Keyframe tool keys every property of the selected clip (or the video under the playhead) at the playhead, and a diamond appears on the clip. Easing options are linear, ease in, ease out, ease in-out, overshoot and hold. You can jump between keyframes from the Properties panel. |
+| Graph editor | Opened from a layer's graph switch, the graph button in Properties or the Effects keyframe bar. Pick an animated property, then edit its value graph or its speed graph. Drag a keyframe to retime it (and change its value on the value graph). Drag the selected keyframe's bezier handles to set the speed and influence on each side. One-tap Easy ease, Ease in, Ease out, Linear and Hold. Pinch to zoom time, drag to pan, double-tap to fit, and tap the ruler to move the playhead. |
 | Nulls | Invisible transform controllers. Set a video's or title's Parent to a null and it moves, scales and rotates with the null, including the null's keyframes. Nulls can be parented to other nulls (loops are refused) and show as a crosshair on the preview, with a dashed line to each child. |
 | Effects | An ordered effect stack per clip or adjustment layer: Blur, Sharpen, Vignette, Film grain, RGB split, Pixelate, Glitch, Mirror, Invert, Mono tint and Glow. Effects run top to bottom on the clip's own frame (the empty canvas around a moved or letterboxed clip stays black) and can be reordered, switched off, reset, removed and keyframed. An adjustment layer applies its grade and effects to everything below it while it plays. |
 | Motion blur | A per-layer switch. Moving clips, titles and overlays (including movement inherited from nulls) are drawn at several sub-frame times across the shutter and averaged. Shutter angle, phase and samples are project settings in the Timeline panel. |
@@ -91,12 +92,12 @@ Passes run in this order: main clip transform and grade, main clip effects, then
 
 Checked in CI-like conditions, without a device:
 
-- `:core:model` has 78 unit tests, all passing. They cover keyframes (transform and effect), timeline edits, the effect stack, parenting maths, bookmarks, extract audio, overlays (placement, stacking, recipe, moving between layers, sound), motion blur sampling, the LUT parser, the colour model and JSON round-trips.
+- `:core:model` has 86 unit tests, all passing. They cover keyframes (transform and effect, bezier handles and speed), timeline edits, the effect stack, parenting maths, bookmarks, extract audio, overlays (placement, stacking, recipe, moving between layers, sound), motion blur sampling, the LUT parser, the colour model and JSON round-trips.
 - Debug and minified release builds succeed.
 - Lint reports no errors.
 - All 18 GLSL fragment shaders, including the multi-sample grade and overlay placement passes, pass `glslangValidator`.
 
-Not yet checked on a device or emulator: GL rendering output, motion blur, overlay decoding and blending, playback and A/V sync, and export.
+Not yet checked on a device or emulator: the graph editor's touch handling, GL rendering output, motion blur, overlay decoding and blending, playback and A/V sync, and export.
 
 ## Roadmap
 
