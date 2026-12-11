@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Icons rest a step below white so the accent (white) reads as "on". -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:color="@color/vvfx_text_disabled" android:state_enabled="false" />
-    <item android:color="@color/vvfx_accent_cyan" android:state_selected="true" />
-    <item android:color="@color/vvfx_accent_cyan" android:state_activated="true" />
-    <item android:color="@color/vvfx_text_primary" />
+    <item android:color="@color/vvfx_accent" android:state_selected="true" />
+    <item android:color="@color/vvfx_accent" android:state_activated="true" />
+    <item android:color="@color/vvfx_icon" />
 </selector>

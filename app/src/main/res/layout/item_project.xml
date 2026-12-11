@@ -4,16 +4,18 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="6dp"
-    android:background="@drawable/vvfx_panel_bg"
+    android:layout_marginStart="6dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginEnd="6dp"
+    android:layout_marginBottom="12dp"
     android:orientation="vertical">
 
     <FrameLayout
         android:id="@+id/posterFrame"
         android:layout_width="match_parent"
         android:layout_height="116dp"
-        android:layout_margin="1dp"
-        android:background="@drawable/home_poster_bg">
+        android:background="@drawable/home_poster_bg"
+        android:clipToOutline="true">
 
         <ImageView
             android:id="@+id/posterPlaceholder"
@@ -67,9 +69,8 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="8dp">
+        android:paddingStart="2dp"
+        android:paddingTop="4dp">
 
         <LinearLayout
             android:layout_width="0dp"

@@ -84,7 +84,7 @@ class MixerPanel(context: Context, private val vm: EditorViewModel) : EditorPane
         master = MixerStripView(context).apply {
             label = "Master"
             isMaster = true
-            accent = VvfxColors.CYAN
+            accent = VvfxColors.ACCENT
             contentDescription = "Master channel"
             listener = object : MixerStripView.Listener {
                 override fun onVolume(volume: Float, final: Boolean) = vm.setMasterVolume(volume, final)

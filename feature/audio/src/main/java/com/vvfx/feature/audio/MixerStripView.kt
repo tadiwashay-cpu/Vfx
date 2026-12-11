@@ -37,7 +37,7 @@ class MixerStripView @JvmOverloads constructor(
     var listener: Listener? = null
     var label: String = ""
         set(value) { field = value; invalidate() }
-    var accent: Int = VvfxColors.CYAN
+    var accent: Int = VvfxColors.ACCENT
         set(value) { field = value; invalidate() }
     /** Strips without pan (the master bus) hide the pan control and the S button. */
     var isMaster: Boolean = false

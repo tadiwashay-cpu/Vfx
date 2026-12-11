@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
+<!-- Project poster: the frame itself, rounded, no box around the card. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@color/vvfx_bg_elevated" />
-    <corners
-        android:topLeftRadius="11dp"
-        android:topRightRadius="11dp"
-        android:bottomLeftRadius="0dp"
-        android:bottomRightRadius="0dp" />
+    <corners android:radius="@dimen/vvfx_radius_clip" />
 </shape>

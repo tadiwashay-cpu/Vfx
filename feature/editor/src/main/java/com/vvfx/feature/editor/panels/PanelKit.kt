@@ -38,7 +38,7 @@ internal fun Context.sectionLabel(text: String): TextView = TextView(this).apply
     TextViewCompat.setTextAppearance(this, UiR.style.TextAppearance_Vvfx_Label)
     setTextColor(VvfxColors.TEXT_SECONDARY)
     this.text = text
-    setPadding(0, dp(12), 0, dp(4))
+    setPadding(0, dp(16), 0, dp(4))
 }
 
 internal fun Context.titleText(text: String = ""): TextView = TextView(this).apply {
@@ -65,10 +65,10 @@ internal fun Context.iconButton(icon: Int, description: String, onClick: () -> U
     background = null
     contentDescription = description
     imageTintList = ContextCompat2.iconTint(this@iconButton)
-    setPadding(dp(8), dp(8), dp(8), dp(8))
+    setPadding(dp(12), dp(12), dp(12), dp(12))
     pressScale()
     setOnClickListener { onClick() }
-    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
 }
 
 internal object ContextCompat2 {
@@ -128,7 +128,7 @@ internal class SwatchRow(context: Context, private val colors: List<Int>, privat
             getChildAt(i).background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(c)
-                setStroke(dp(if (c == color) 3 else 1), if (c == color) VvfxColors.CYAN else VvfxColors.BORDER)
+                setStroke(dp(if (c == color) 3 else 1), if (c == color) VvfxColors.ACCENT else VvfxColors.BORDER)
             }
         }
     }

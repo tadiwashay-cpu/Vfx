@@ -16,13 +16,14 @@
         android:paddingStart="@dimen/vvfx_space_l"
         android:paddingEnd="@dimen/vvfx_space_l">
 
-        <TextView
+        <ImageView
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="28dp"
             android:layout_weight="1"
-            android:text="@string/app_name"
-            android:textAppearance="@style/TextAppearance.Vvfx.Title"
-            android:textSize="20sp" />
+            android:adjustViewBounds="true"
+            android:contentDescription="@string/app_name"
+            android:scaleType="fitStart"
+            android:src="@drawable/vvfx_logo" />
 
         <TextView
             android:id="@+id/projectCount"
@@ -32,62 +33,12 @@
             tools:text="3 projects" />
     </LinearLayout>
 
-    <LinearLayout
-        android:id="@+id/newProject"
-        android:layout_width="match_parent"
-        android:layout_height="80dp"
-        android:layout_marginStart="@dimen/vvfx_space_l"
-        android:layout_marginEnd="@dimen/vvfx_space_l"
-        android:layout_marginBottom="@dimen/vvfx_space_l"
-        android:background="@drawable/home_new_project_bg"
-        android:contentDescription="@string/new_project"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="@dimen/vvfx_space_l"
-        android:paddingEnd="@dimen/vvfx_space_l">
-
-        <FrameLayout
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="@drawable/home_plus_bg">
-
-            <ImageView
-                android:layout_width="@dimen/vvfx_icon"
-                android:layout_height="@dimen/vvfx_icon"
-                android:layout_gravity="center"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_add"
-                app:tint="@color/vvfx_bg_primary"
-                />
-        </FrameLayout>
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="@dimen/vvfx_space_m"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/new_project"
-                android:textAppearance="@style/TextAppearance.Vvfx.Title" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="@string/new_project_hint"
-                android:textAppearance="@style/TextAppearance.Vvfx.Label" />
-        </LinearLayout>
-    </LinearLayout>
-
     <TextView
         android:id="@+id/sectionLabel"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="@dimen/vvfx_space_l"
+        android:layout_marginTop="@dimen/vvfx_space_s"
         android:layout_marginBottom="@dimen/vvfx_space_xs"
         android:text="@string/recent_projects"
         android:textAppearance="@style/TextAppearance.Vvfx.Label" />
@@ -105,7 +56,7 @@
             android:paddingStart="10dp"
             android:paddingTop="@dimen/vvfx_space_xs"
             android:paddingEnd="10dp"
-            android:paddingBottom="@dimen/vvfx_space_xl" />
+            android:paddingBottom="96dp" />
 
         <LinearLayout
             android:id="@+id/emptyState"
@@ -141,5 +92,21 @@
                 android:text="@string/empty_body"
                 android:textAppearance="@style/TextAppearance.Vvfx.Label" />
         </LinearLayout>
+
+        <!-- The one primary action, in thumb reach. -->
+        <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+            android:id="@+id/newProject"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="@dimen/vvfx_space_l"
+            android:text="@string/new_project"
+            android:textAllCaps="false"
+            android:textColor="@color/vvfx_bg_primary"
+            app:backgroundTint="@color/vvfx_accent"
+            app:elevation="0dp"
+            app:icon="@drawable/ic_add"
+            app:iconTint="@color/vvfx_bg_primary"
+            app:shapeAppearanceOverlay="@style/ShapeAppearance.Vvfx.Panel" />
     </FrameLayout>
 </LinearLayout>

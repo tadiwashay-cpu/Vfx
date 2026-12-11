@@ -153,7 +153,7 @@ class GraphPanel(context: Context, private val vm: EditorViewModel) : EditorPane
             root.visibility = View.GONE
             ref = null
             propertyKey = null
-            graph.setData(null, c?.durationUs ?: 1L, 0L, p?.fps ?: 30, VvfxColors.CYAN, { "%.2f".format(it) }, null)
+            graph.setData(null, c?.durationUs ?: 1L, 0L, p?.fps ?: 30, VvfxColors.ACCENT, { "%.2f".format(it) }, null)
             return
         }
         empty.visibility = View.GONE
@@ -267,11 +267,11 @@ class GraphPanel(context: Context, private val vm: EditorViewModel) : EditorPane
         is PropertyRef.TransformProp -> when (ref.property) {
             TransformProperty.POSITION_X -> VvfxColors.RED
             TransformProperty.POSITION_Y -> VvfxColors.CLIP_AUDIO_EDGE
-            TransformProperty.SCALE -> VvfxColors.CYAN
+            TransformProperty.SCALE -> VvfxColors.ACCENT
             TransformProperty.ROTATION -> VvfxColors.AMBER
             TransformProperty.OPACITY -> VvfxColors.CLIP_TEXT_EDGE
         }
-        is PropertyRef.EffectParam -> VvfxColors.CYAN
+        is PropertyRef.EffectParam -> VvfxColors.ACCENT
     }
 
     private fun formatFor(ref: PropertyRef): (Float) -> String = when (ref) {

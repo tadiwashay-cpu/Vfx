@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Vvfx" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/vvfx_accent_cyan</item>
+        <item name="colorPrimary">@color/vvfx_accent</item>
         <item name="colorOnPrimary">@color/vvfx_bg_primary</item>
-        <item name="colorPrimaryContainer">@color/vvfx_accent_cyan_dim</item>
+        <item name="colorPrimaryContainer">@color/vvfx_bg_pressed</item>
         <item name="colorOnPrimaryContainer">@color/vvfx_text_primary</item>
-        <item name="colorSecondary">@color/vvfx_accent_amber</item>
+        <item name="colorSecondary">@color/vvfx_accent_dim</item>
         <item name="colorOnSecondary">@color/vvfx_bg_primary</item>
         <item name="colorError">@color/vvfx_accent_red</item>
         <item name="colorSurface">@color/vvfx_bg_surface</item>

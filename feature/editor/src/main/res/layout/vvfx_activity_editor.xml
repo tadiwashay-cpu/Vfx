@@ -39,7 +39,7 @@
             android:layout_width="18dp"
             android:layout_height="18dp"
             android:layout_marginEnd="@dimen/vvfx_space_s"
-            android:indeterminateTint="@color/vvfx_accent_cyan"
+            android:indeterminateTint="@color/vvfx_accent"
             android:visibility="gone" />
 
         <ImageButton
@@ -244,7 +244,7 @@
                 android:layout_marginStart="@dimen/vvfx_space_xs"
                 android:contentDescription="Done"
                 android:src="@drawable/ic_check"
-                app:tint="@color/vvfx_accent_cyan" />
+                app:tint="@color/vvfx_accent" />
         </LinearLayout>
 
         <View
@@ -259,22 +259,47 @@
             android:layout_weight="1" />
     </LinearLayout>
 
-    <!-- Zone 5: tool bar of squircle buttons. Hidden while a panel is open. -->
-    <HorizontalScrollView
+    <!-- Zone 5: tool bar. Adding tools scroll on the left; the editing tools (Keyframe, Split,
+         Duplicate, Delete) stay pinned on the right, always in thumb reach. Hidden while a panel is open. -->
+    <LinearLayout
         android:id="@+id/toolBar"
         android:layout_width="match_parent"
         android:layout_height="@dimen/vvfx_tool_bar_height"
-        android:background="@color/vvfx_bg_surface"
-        android:overScrollMode="never"
-        android:scrollbars="none">
+        android:background="@color/vvfx_bg_primary"
+        android:orientation="horizontal">
+
+        <HorizontalScrollView
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:fadingEdgeLength="24dp"
+            android:overScrollMode="never"
+            android:requiresFadingEdge="horizontal"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/toolsRow"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="top"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/vvfx_space_xs"
+                android:paddingEnd="@dimen/vvfx_space_xs" />
+        </HorizontalScrollView>
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="32dp"
+            android:layout_gravity="center_vertical"
+            android:background="@color/vvfx_border" />
 
         <LinearLayout
-            android:id="@+id/toolsRow"
+            android:id="@+id/pinnedTools"
             android:layout_width="wrap_content"
             android:layout_height="match_parent"
-            android:gravity="center_vertical"
+            android:gravity="top"
             android:orientation="horizontal"
-            android:paddingStart="@dimen/vvfx_space_s"
-            android:paddingEnd="@dimen/vvfx_space_s" />
-    </HorizontalScrollView>
+            android:paddingStart="@dimen/vvfx_space_xs"
+            android:paddingEnd="@dimen/vvfx_space_xs" />
+    </LinearLayout>
 </LinearLayout>

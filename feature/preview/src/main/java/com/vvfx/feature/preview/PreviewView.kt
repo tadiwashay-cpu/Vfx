@@ -67,8 +67,8 @@ class PreviewView @JvmOverloads constructor(
         overlay.transformMode = on
         transformButton.background = GradientDrawable().apply {
             cornerRadius = dp(10f).toFloat()
-            setColor(if (on) VvfxColors.CYAN else VvfxColors.withAlpha(VvfxColors.BG_ELEVATED, 0.85f))
-            setStroke(dp(1), if (on) VvfxColors.CYAN else VvfxColors.BORDER)
+            setColor(if (on) VvfxColors.ACCENT else VvfxColors.withAlpha(VvfxColors.BG_ELEVATED, 0.85f))
+            setStroke(dp(1), if (on) VvfxColors.ACCENT else VvfxColors.BORDER)
         }
         transformButton.imageTintList = android.content.res.ColorStateList.valueOf(if (on) VvfxColors.BG_PRIMARY else VvfxColors.TEXT_PRIMARY)
         transformButton.contentDescription = if (on) "Transform mode on" else "Transform mode off"

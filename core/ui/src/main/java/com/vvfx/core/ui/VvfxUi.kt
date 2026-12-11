@@ -12,19 +12,27 @@ import com.google.android.material.chip.ChipGroup
 
 /** Design tokens as ints for Canvas drawing. Mirrors `res/values/colors.xml`. */
 object VvfxColors {
-    val BG_PRIMARY = Color.parseColor("#050505")
-    val BG_SURFACE = Color.parseColor("#0F0F0F")
-    val BG_ELEVATED = Color.parseColor("#1A1A1A")
-    val BG_PRESSED = Color.parseColor("#242426")
-    val CYAN = Color.parseColor("#00E5FF")
-    val CYAN_DIM = Color.parseColor("#0097A7")
-    val RED = Color.parseColor("#FF3B5C")
-    val AMBER = Color.parseColor("#FFB300")
-    val TEXT_PRIMARY = Color.WHITE
-    val TEXT_SECONDARY = Color.parseColor("#8A8A8E")
-    val TEXT_DISABLED = Color.parseColor("#4A4A4E")
-    val BORDER = Color.parseColor("#2C2C2E")
-    val PLAYHEAD = CYAN
+    val BG_PRIMARY = Color.parseColor("#000000")
+    val BG_SURFACE = Color.parseColor("#0C0C0C")
+    val BG_ELEVATED = Color.parseColor("#171717")
+    val BG_PRESSED = Color.parseColor("#262626")
+    /**
+     * The one accent: white. It marks the playhead, the selection and what is switched on. Since
+     * body text is near-white too, "on" is always backed by a second cue (a fill, a bar, a weight).
+     */
+    val ACCENT = Color.WHITE
+    val ACCENT_DIM = Color.parseColor("#A6A6A2")
+    /** Destructive actions only. */
+    val RED = Color.parseColor("#FF4A4A")
+    /** Keyframes and animated values only. */
+    val AMBER = Color.parseColor("#FFB020")
+    val TEXT_PRIMARY = Color.parseColor("#ECECE8")
+    val TEXT_SECONDARY = Color.parseColor("#8E8E8A")
+    val TEXT_DISABLED = Color.parseColor("#4C4C4A")
+    /** Resting icons: a step below white so the accent reads as "on". */
+    val ICON = Color.parseColor("#BDBDB8")
+    val BORDER = Color.parseColor("#242424")
+    val PLAYHEAD = ACCENT
     val KEYFRAME = AMBER
 
     val CLIP_VIDEO = Color.parseColor("#1C3A4A")

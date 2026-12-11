@@ -1,26 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Surfaces -->
-    <color name="vvfx_bg_primary">#050505</color>
-    <color name="vvfx_bg_surface">#0F0F0F</color>
-    <color name="vvfx_bg_elevated">#1A1A1A</color>
-    <color name="vvfx_bg_pressed">#242426</color>
+    <!-- Surfaces: true black, then steps up for sheets and raised controls. -->
+    <color name="vvfx_bg_primary">#000000</color>
+    <color name="vvfx_bg_surface">#0C0C0C</color>
+    <color name="vvfx_bg_elevated">#171717</color>
+    <color name="vvfx_bg_pressed">#262626</color>
 
-    <!-- Accents -->
-    <color name="vvfx_accent_cyan">#00E5FF</color>
-    <color name="vvfx_accent_cyan_dim">#0097A7</color>
-    <color name="vvfx_accent_cyan_ghost">#2600E5FF</color>
-    <color name="vvfx_accent_red">#FF3B5C</color>
-    <color name="vvfx_accent_amber">#FFB300</color>
+    <!-- One accent (white) for playhead, selection and "on"; amber only for keyframes; red only for delete. -->
+    <color name="vvfx_accent">#FFFFFF</color>
+    <color name="vvfx_accent_dim">#A6A6A2</color>
+    <color name="vvfx_accent_ghost">#1FFFFFFF</color>
+    <color name="vvfx_accent_red">#FF4A4A</color>
+    <color name="vvfx_accent_amber">#FFB020</color>
 
     <!-- Text -->
-    <color name="vvfx_text_primary">#FFFFFF</color>
-    <color name="vvfx_text_secondary">#8A8A8E</color>
-    <color name="vvfx_text_disabled">#4A4A4E</color>
+    <color name="vvfx_text_primary">#ECECE8</color>
+    <color name="vvfx_text_secondary">#8E8E8A</color>
+    <color name="vvfx_text_disabled">#4C4C4A</color>
 
-    <color name="vvfx_border">#2C2C2E</color>
-    <color name="vvfx_playhead">#00E5FF</color>
-    <color name="vvfx_keyframe">#FFB300</color>
+    <color name="vvfx_icon">#BDBDB8</color>
+    <color name="vvfx_ripple_on_light">#33000000</color>
+
+    <color name="vvfx_border">#242424</color>
+    <color name="vvfx_playhead">#FFFFFF</color>
+    <color name="vvfx_keyframe">#FFB020</color>
 
     <!-- Clip type colors -->
     <color name="vvfx_clip_video">#1C3A4A</color>

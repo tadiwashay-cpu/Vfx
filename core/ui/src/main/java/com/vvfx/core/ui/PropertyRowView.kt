@@ -40,23 +40,26 @@ class PropertyRowView @JvmOverloads constructor(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(40)
+        minimumHeight = dp(48)
 
         TextViewCompat.setTextAppearance(label, R.style.TextAppearance_Vvfx_Label)
-        label.setSingleLine()
-        addView(label, LayoutParams(dp(84), LayoutParams.WRAP_CONTENT))
+        // Two lines rather than clipping when the phone's text size is large.
+        label.maxLines = 2
+        label.ellipsize = android.text.TextUtils.TruncateAt.END
+        addView(label, LayoutParams(dp(92), LayoutParams.WRAP_CONTENT))
 
         addView(slider, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         TextViewCompat.setTextAppearance(valueText, R.style.TextAppearance_Vvfx_Mono)
         valueText.gravity = Gravity.END
         valueText.setTextColor(VvfxColors.TEXT_PRIMARY)
-        addView(valueText, LayoutParams(dp(52), LayoutParams.WRAP_CONTENT))
+        valueText.minWidth = dp(52)
+        addView(valueText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
 
         keyframeButton.background = null
         keyframeButton.setImageResource(R.drawable.ic_keyframe)
         keyframeButton.contentDescription = "Toggle keyframe"
-        keyframeButton.setPadding(dp(8), dp(8), dp(8), dp(8))
+        keyframeButton.setPadding(dp(14), dp(14), dp(14), dp(14))
         keyframeButton.setOnClickListener { onKeyframeClick?.invoke() }
         keyframeButton.setOnLongClickListener {
             val handler = onKeyframeLongClick ?: return@setOnLongClickListener false
@@ -64,7 +67,7 @@ class PropertyRowView @JvmOverloads constructor(
             true
         }
         keyframeButton.pressScale()
-        addView(keyframeButton, LayoutParams(dp(36), dp(36)))
+        addView(keyframeButton, LayoutParams(dp(48), dp(48)))
         setKeyframeState(KeyframeState.HIDDEN)
 
         slider.addOnChangeListener { _, value, fromUser ->
@@ -142,8 +145,8 @@ class PropertyRowView @JvmOverloads constructor(
         label.setTextColor(if (enabled) VvfxColors.TEXT_SECONDARY else VvfxColors.TEXT_DISABLED)
     }
 
-    /** Shows the label in the accent color (used when the value differs from default). */
+    /** Brightens the label (used when the value differs from default). */
     fun setHighlighted(highlighted: Boolean) {
-        label.setTextColor(if (highlighted) ContextCompat.getColor(context, R.color.vvfx_accent_cyan) else VvfxColors.TEXT_SECONDARY)
+        label.setTextColor(if (highlighted) ContextCompat.getColor(context, R.color.vvfx_accent) else VvfxColors.TEXT_SECONDARY)
     }
 }

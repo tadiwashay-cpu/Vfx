@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Checked chips fill with the accent (white) so "selected" never depends on hue. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:color="@color/vvfx_accent_cyan_ghost" android:state_checked="true" />
+    <item android:color="@color/vvfx_accent" android:state_checked="true" />
     <item android:color="@color/vvfx_bg_elevated" />
 </selector>

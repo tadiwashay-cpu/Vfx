@@ -54,7 +54,7 @@ class DragHandleView @JvmOverloads constructor(
                 lastTime = event.eventTime
                 velocity = 0f
                 dragging = false
-                paint.color = VvfxColors.CYAN
+                paint.color = VvfxColors.ACCENT
                 invalidate()
                 parent?.requestDisallowInterceptTouchEvent(true)
             }

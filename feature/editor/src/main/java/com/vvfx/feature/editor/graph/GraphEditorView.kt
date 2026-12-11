@@ -78,7 +78,7 @@ class GraphEditorView(context: Context) : View(context) {
     private var durationUs = 1_000_000L
     private var playheadUs = 0L
     private var frameUs = 33_333L
-    private var curveColor = VvfxColors.CYAN
+    private var curveColor = VvfxColors.ACCENT
     private var format: (Float) -> String = { "%.2f".format(it) }
     private var dataKey: Any? = null
 
@@ -406,7 +406,7 @@ class GraphEditorView(context: Context) : View(context) {
                 val hx = xOf(end.first)
                 val hy = yOf(end.second)
                 c.drawLine(ax, ay, hx, hy, stroke)
-                fill.color = VvfxColors.CYAN
+                fill.color = VvfxColors.ACCENT
                 c.drawCircle(hx, hy, handleR, fill)
                 stroke.color = VvfxColors.BG_PRIMARY
                 c.drawCircle(hx, hy, handleR, stroke)
@@ -418,7 +418,7 @@ class GraphEditorView(context: Context) : View(context) {
             val x = xOf(t)
             val y = yOf(v)
             val s = if (i == sel) keySize * 1.3f else keySize
-            fill.color = if (i == sel) VvfxColors.CYAN else VvfxColors.KEYFRAME
+            fill.color = if (i == sel) VvfxColors.ACCENT else VvfxColors.KEYFRAME
             c.drawRect(x - s, y - s, x + s, y + s, fill)
             stroke.strokeWidth = dp(1.25f)
             stroke.color = if (i == sel) VvfxColors.TEXT_PRIMARY else VvfxColors.BG_PRIMARY
@@ -429,14 +429,14 @@ class GraphEditorView(context: Context) : View(context) {
     private fun drawPlayhead(c: Canvas) {
         val x = xOf(playheadUs.toDouble())
         if (x < plotL || x > plotR) return
-        grid.color = VvfxColors.CYAN
+        grid.color = VvfxColors.ACCENT
         c.drawLine(x, plotT, x, plotB, grid)
         path.reset()
         path.moveTo(x - dp(5f), plotT)
         path.lineTo(x + dp(5f), plotT)
         path.lineTo(x, plotT + dp(6f))
         path.close()
-        fill.color = VvfxColors.CYAN
+        fill.color = VvfxColors.ACCENT
         c.drawPath(path, fill)
     }
 

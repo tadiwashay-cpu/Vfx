@@ -209,7 +209,7 @@ class TimelineView @JvmOverloads constructor(
     private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1.5f)
-        color = VvfxColors.CYAN
+        color = VvfxColors.ACCENT
         pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(4f)), 0f)
     }
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -442,7 +442,7 @@ class TimelineView @JvmOverloads constructor(
                 clipRect(i, clip, rect)
                 dashPaint.color = VvfxColors.withAlpha(VvfxColors.TEXT_SECONDARY, 0.6f)
                 c.drawRoundRect(rect, clipRadius, clipRadius, dashPaint)
-                dashPaint.color = VvfxColors.CYAN
+                dashPaint.color = VvfxColors.ACCENT
                 continue
             }
             clipRect(i, clip, rect)
@@ -496,13 +496,13 @@ class TimelineView @JvmOverloads constructor(
         if (selected) {
             // Soft outer ring so the selection reads at a glance.
             strokePaint.strokeWidth = dp(4f)
-            strokePaint.color = VvfxColors.withAlpha(VvfxColors.CYAN, 0.28f)
+            strokePaint.color = VvfxColors.withAlpha(VvfxColors.ACCENT, 0.28f)
             rect.set(r)
             rect.inset(-dp(1.5f), -dp(1.5f))
             c.drawRoundRect(rect, radius + dp(1.5f), radius + dp(1.5f), strokePaint)
         }
         strokePaint.strokeWidth = if (selected) dp(2.5f) else dp(1f)
-        strokePaint.color = if (selected) VvfxColors.CYAN else VvfxColors.withAlpha(edge, 0.55f * alpha)
+        strokePaint.color = if (selected) VvfxColors.ACCENT else VvfxColors.withAlpha(edge, 0.55f * alpha)
         rect.set(r)
         rect.inset(strokePaint.strokeWidth / 2, strokePaint.strokeWidth / 2)
         c.drawRoundRect(rect, radius, radius, strokePaint)
@@ -633,7 +633,7 @@ class TimelineView @JvmOverloads constructor(
         val right = r.right - pad - if (handles) handleW else 0f
         if (clip is CompClip && right - left > dp(30f)) {
             // Compound clips lead with the precomp glyph.
-            drawIcon(c, UiR.drawable.ic_precomp, left + dp(6f), r.top + dp(10f), dp(12f), if (selected) VvfxColors.CYAN else VvfxColors.CLIP_COMP_EDGE)
+            drawIcon(c, UiR.drawable.ic_precomp, left + dp(6f), r.top + dp(10f), dp(12f), if (selected) VvfxColors.ACCENT else VvfxColors.CLIP_COMP_EDGE)
             left += dp(15f)
         }
         val avail = right - left
@@ -650,7 +650,7 @@ class TimelineView @JvmOverloads constructor(
         val baseline = r.top + dp(14f)
         if (clip is MediaClip || clip is CompClip || selected) {
             val tw = labelPaint.measureText(shown)
-            fillPaint.color = if (selected) VvfxColors.CYAN else VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.55f)
+            fillPaint.color = if (selected) VvfxColors.ACCENT else VvfxColors.withAlpha(VvfxColors.BG_PRIMARY, 0.55f)
             rect.set(left - dp(3f), r.top + dp(3f), left + tw + dp(3f), baseline + dp(4f))
             c.drawRoundRect(rect, dp(3f), dp(3f), fillPaint)
         }
@@ -785,7 +785,7 @@ class TimelineView @JvmOverloads constructor(
     // endregion
 
     private fun drawHandles(c: Canvas, r: RectF) {
-        fillPaint.color = VvfxColors.CYAN
+        fillPaint.color = VvfxColors.ACCENT
         val radius = min(clipRadius, r.width() / 4f)
         rect.set(r.left, r.top, r.left + handleW, r.bottom)
         c.drawRoundRect(rect, radius, radius, fillPaint)
@@ -845,7 +845,7 @@ class TimelineView @JvmOverloads constructor(
         rect.offset(0f, -dp(2f))
         drawClip(c, layers[row], clip, RectF(rect), 0.92f, selected = false)
         strokePaint.strokeWidth = dp(2f)
-        strokePaint.color = VvfxColors.CYAN
+        strokePaint.color = VvfxColors.ACCENT
         c.drawRoundRect(rect, clipRadius, clipRadius, strokePaint)
     }
 
@@ -860,7 +860,7 @@ class TimelineView @JvmOverloads constructor(
         }
         val i = layers.indexOf(main)
         val x = xOf(boundaryUs)
-        fillPaint.color = VvfxColors.CYAN
+        fillPaint.color = VvfxColors.ACCENT
         c.drawRect(x - dp(1.5f), rowTop(i), x + dp(1.5f), rowTop(i) + rowHeight(main), fillPaint)
     }
 
@@ -913,7 +913,7 @@ class TimelineView @JvmOverloads constructor(
         project?.let { p ->
             val x = xOf(p.durationUs)
             if (p.durationUs > 0 && x in headerWidth..w) {
-                fillPaint.color = VvfxColors.CYAN_DIM
+                fillPaint.color = VvfxColors.ACCENT_DIM
                 c.drawRect(x - dp(1f), rulerH - dp(10f), x + dp(1f), rulerH, fillPaint)
             }
         }
@@ -960,10 +960,10 @@ class TimelineView @JvmOverloads constructor(
             c.drawRoundRect(rect, dp(6f), dp(6f), fillPaint)
             if (isSelected) {
                 strokePaint.strokeWidth = dp(1.5f)
-                strokePaint.color = VvfxColors.CYAN
+                strokePaint.color = VvfxColors.ACCENT
                 rect.inset(dp(0.75f), dp(0.75f))
                 c.drawRoundRect(rect, dp(6f), dp(6f), strokePaint)
-                fillPaint.color = VvfxColors.CYAN
+                fillPaint.color = VvfxColors.ACCENT
                 c.drawRoundRect(dp(4f), top + dp(8f), dp(7f), top + rh - dp(8f), dp(1.5f), dp(1.5f), fillPaint)
             }
             val edge = when (layer.type) {
@@ -982,18 +982,18 @@ class TimelineView @JvmOverloads constructor(
                 else -> UiR.drawable.ic_effect
             }
             if (collapsed) {
-                drawIcon(c, typeIcon, headerWidth / 2f, top + min(rh, rowCollapsedH) / 2f, dp(16f), if (isSelected) VvfxColors.CYAN else edge)
+                drawIcon(c, typeIcon, headerWidth / 2f, top + min(rh, rowCollapsedH) / 2f, dp(16f), if (isSelected) VvfxColors.ACCENT else edge)
                 continue
             }
             val nameY = top + dp(16f)
-            drawIcon(c, typeIcon, dp(16f), nameY, dp(14f), if (isSelected) VvfxColors.CYAN else edge)
+            drawIcon(c, typeIcon, dp(16f), nameY, dp(14f), if (isSelected) VvfxColors.ACCENT else edge)
             val nameLeft = dp(28f)
             val avail = headerWidth - dp(8f) - nameLeft
             val name = if (layer.solo) "S · " + layer.name else layer.name
             val n = headerTextPaint.breakText(name, true, avail, null)
             val shown = if (n < name.length) name.substring(0, max(1, n - 1)) + "…" else name
             headerTextPaint.color = when {
-                isSelected -> VvfxColors.CYAN
+                isSelected -> VvfxColors.ACCENT
                 layer.locked -> VvfxColors.TEXT_SECONDARY
                 else -> VvfxColors.TEXT_PRIMARY
             }
@@ -1029,24 +1029,24 @@ class TimelineView @JvmOverloads constructor(
             } else {
                 Triple(if (layer.hidden) UiR.drawable.ic_eye_off else UiR.drawable.ic_eye, false, if (layer.hidden) VvfxColors.RED else VvfxColors.TEXT_SECONDARY)
             }
-            LayerSwitch.MOTION_BLUR -> Triple(UiR.drawable.ic_motion_blur, layer.motionBlur, if (layer.motionBlur) VvfxColors.CYAN else VvfxColors.TEXT_DISABLED)
+            LayerSwitch.MOTION_BLUR -> Triple(UiR.drawable.ic_motion_blur, layer.motionBlur, if (layer.motionBlur) VvfxColors.ACCENT else VvfxColors.TEXT_DISABLED)
             LayerSwitch.FRAME_BLEND -> when (layer.frameBlend) {
                 FrameBlend.OFF -> Triple(UiR.drawable.ic_frame_blend, false, VvfxColors.TEXT_DISABLED)
-                FrameBlend.FRAME_MIX -> Triple(UiR.drawable.ic_frame_blend, true, VvfxColors.CYAN)
-                FrameBlend.PIXEL_MOTION -> Triple(UiR.drawable.ic_frame_blend_motion, true, VvfxColors.CYAN)
+                FrameBlend.FRAME_MIX -> Triple(UiR.drawable.ic_frame_blend, true, VvfxColors.ACCENT)
+                FrameBlend.PIXEL_MOTION -> Triple(UiR.drawable.ic_frame_blend_motion, true, VvfxColors.ACCENT)
             }
             LayerSwitch.GRAPH -> {
                 val open = graphLayerId == layer.id
                 val animated = layer.clips.any { it.keyframeTimes().isNotEmpty() }
                 Triple(UiR.drawable.ic_graph, open, when {
-                    open -> VvfxColors.CYAN
+                    open -> VvfxColors.ACCENT
                     animated -> VvfxColors.KEYFRAME
                     else -> VvfxColors.TEXT_DISABLED
                 })
             }
         }
         if (on) {
-            fillPaint.color = VvfxColors.withAlpha(VvfxColors.CYAN, 0.16f)
+            fillPaint.color = VvfxColors.withAlpha(VvfxColors.ACCENT, 0.16f)
             val half = dp(10.5f)
             c.drawRoundRect(cx - half, cy - half, cx + half, cy + half, dp(5f), dp(5f), fillPaint)
         }
@@ -1066,7 +1066,7 @@ class TimelineView @JvmOverloads constructor(
     private fun drawCorner(c: Canvas) {
         fillPaint.color = VvfxColors.BG_PRIMARY
         c.drawRect(0f, 0f, headerWidth, rulerH, fillPaint)
-        drawIcon(c, UiR.drawable.ic_layers, min(headerWidth / 2f, dp(18f)), rulerH / 2f, dp(15f), if (headerCollapsed) VvfxColors.CYAN else VvfxColors.TEXT_SECONDARY)
+        drawIcon(c, UiR.drawable.ic_layers, min(headerWidth / 2f, dp(18f)), rulerH / 2f, dp(15f), if (headerCollapsed) VvfxColors.ACCENT else VvfxColors.TEXT_SECONDARY)
         linePaint.color = VvfxColors.BORDER
         c.drawLine(0f, rulerH - 0.5f, headerWidth, rulerH - 0.5f, linePaint)
         c.drawLine(headerWidth - 0.5f, 0f, headerWidth - 0.5f, rulerH, linePaint)

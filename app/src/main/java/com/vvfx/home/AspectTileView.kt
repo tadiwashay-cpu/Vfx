@@ -42,10 +42,10 @@ class AspectTileView(context: Context, private val ratioW: Int, private val rati
     override fun onDraw(canvas: Canvas) {
         val labelSpace = dp(22f)
         box.set(dp(4f), dp(4f), width - dp(4f), height - labelSpace)
-        fill.color = if (isSelected) VvfxColors.withAlpha(VvfxColors.CYAN, 0.08f) else VvfxColors.BG_ELEVATED
+        fill.color = if (isSelected) VvfxColors.withAlpha(VvfxColors.ACCENT, 0.08f) else VvfxColors.BG_ELEVATED
         val radius = dp(8f)
         canvas.drawRoundRect(box, radius, radius, fill)
-        stroke.color = if (isSelected) VvfxColors.CYAN else VvfxColors.BORDER
+        stroke.color = if (isSelected) VvfxColors.ACCENT else VvfxColors.BORDER
         canvas.drawRoundRect(box, radius, radius, stroke)
 
         // Frame preview fitted into the inner box.
@@ -63,7 +63,7 @@ class AspectTileView(context: Context, private val ratioW: Int, private val rati
             h = w / aspect
         }
         frame.set(box.centerX() - w / 2, box.centerY() - h / 2, box.centerX() + w / 2, box.centerY() + h / 2)
-        stroke.color = if (isSelected) VvfxColors.CYAN else VvfxColors.TEXT_SECONDARY
+        stroke.color = if (isSelected) VvfxColors.ACCENT else VvfxColors.TEXT_SECONDARY
         canvas.drawRoundRect(frame, dp(2f), dp(2f), stroke)
 
         text.color = if (isSelected) VvfxColors.TEXT_PRIMARY else VvfxColors.TEXT_SECONDARY

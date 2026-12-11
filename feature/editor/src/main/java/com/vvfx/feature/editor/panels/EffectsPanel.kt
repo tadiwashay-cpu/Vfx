@@ -1,7 +1,7 @@
 package com.vvfx.feature.editor.panels
 
 import android.content.Context
-import android.graphics.drawable.GradientDrawable
+import androidx.core.widget.TextViewCompat
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -81,7 +81,7 @@ class EffectsPanel(
 
         content.addView(title)
         content.addView(subtitle)
-        content.addView(context.sectionLabel("Stack · runs top to bottom"))
+        content.addView(context.sectionLabel("Effects, applied top to bottom"))
         keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_prev, "Previous keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = false) } })
         keyframeBar.addView(keyframeInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         keyframeBar.addView(context.iconButton(UiR.drawable.ic_keyframe_next, "Next keyframe") { targetId?.let { vm.jumpKeyframe(it, forward = true) } })
@@ -193,20 +193,58 @@ class EffectsPanel(
         targetId?.let { id -> vm.project?.clip(id)?.effectsOrNull?.let(::styleCards) }
     }
 
-    /** Selected card: cyan outline and title; animated cards show an amber title. */
+    /**
+     * Selected effect: a white bar down its left edge and a white title. Animated effects get the
+     * amber keyframe diamond after their name (shape plus colour, so it reads without hue too).
+     */
     private fun styleCards(effects: List<Effect>) {
         effects.forEach { e ->
             val card = cards[e.id] ?: return@forEach
             val selected = e.id == selectedEffectId
-            (card.background as? GradientDrawable)?.setStroke(dp(if (selected) 2 else 1), if (selected) VvfxColors.CYAN else VvfxColors.BORDER)
-            cardTitles[e.id]?.setTextColor(
-                when {
-                    selected -> VvfxColors.CYAN
-                    e.isAnimated -> VvfxColors.KEYFRAME
-                    else -> VvfxColors.TEXT_PRIMARY
-                },
-            )
+            (card.background as? SectionBackground)?.selected = selected
+            cardTitles[e.id]?.apply {
+                setTextColor(if (selected) VvfxColors.ACCENT else VvfxColors.TEXT_PRIMARY)
+                val diamond = if (e.isAnimated) {
+                    androidx.core.content.ContextCompat.getDrawable(context, UiR.drawable.ic_keyframe_filled)?.mutate()?.apply {
+                        setTint(VvfxColors.KEYFRAME)
+                        setBounds(0, 0, dp(12), dp(12))
+                    }
+                } else {
+                    null
+                }
+                setCompoundDrawablesRelative(null, null, diamond, null)
+                compoundDrawablePadding = dp(6)
+            }
         }
+    }
+
+    /** Flat effect section: a hairline above (except the first) and a selection bar on the left. */
+    private class SectionBackground(private val first: Boolean, private val px: (Float) -> Float) : android.graphics.drawable.Drawable() {
+        var selected = false
+            set(value) {
+                if (field != value) {
+                    field = value
+                    invalidateSelf()
+                }
+            }
+        private val paint = android.graphics.Paint()
+
+        override fun draw(canvas: android.graphics.Canvas) {
+            val b = bounds
+            if (!first) {
+                paint.color = VvfxColors.BORDER
+                canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.top + px(1f), paint)
+            }
+            if (selected) {
+                paint.color = VvfxColors.ACCENT
+                canvas.drawRect(b.left.toFloat(), b.top + px(10f), b.left + px(3f), b.bottom - px(10f), paint)
+            }
+        }
+
+        override fun setAlpha(alpha: Int) = Unit
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) = Unit
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
 
     private fun rebuildCards(clipId: String, effects: List<Effect>) {
@@ -221,19 +259,17 @@ class EffectsPanel(
 
     private fun card(clipId: String, effect: Effect, index: Int, count: Int): View {
         val card = context.vertical().apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12f).toFloat()
-                setColor(VvfxColors.BG_ELEVATED)
-                setStroke(dp(1), VvfxColors.BORDER)
-            }
-            setPadding(dp(12), dp(4), dp(4), dp(8))
+            background = SectionBackground(index == 0) { dp(it) }
+            setPadding(dp(12), dp(8), 0, dp(12))
             alpha = if (effect.enabled) 1f else 0.6f
             isClickable = true
             setOnClickListener { selectEffect(effect.id) }
         }
         cards[effect.id] = card
         val head = context.horizontal()
-        val name = context.bodyText("${index + 1}. ${effect.type.label}", VvfxColors.TEXT_PRIMARY)
+        val name = context.bodyText("${index + 1}  ${effect.type.label}", VvfxColors.TEXT_PRIMARY).apply {
+            TextViewCompat.setTextAppearance(this, UiR.style.TextAppearance_Vvfx_Title)
+        }
         cardTitles[effect.id] = name
         name.setOnClickListener { selectEffect(effect.id) }
         head.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -255,7 +291,7 @@ class EffectsPanel(
         card.addView(head)
 
         effect.type.params.forEach { spec -> card.addView(paramControl(clipId, effect, spec)) }
-        card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+        card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         return card
     }
 

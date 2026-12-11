@@ -52,7 +52,7 @@ import com.vvfx.core.model.TransformValues
 import com.vvfx.core.model.TrimEdge
 import com.vvfx.core.ui.DragHandleView
 import com.vvfx.core.ui.R as UiR
-import com.vvfx.core.ui.SquircleToolButton
+import com.vvfx.core.ui.ToolButton
 import com.vvfx.core.ui.VvfxColors
 import com.vvfx.core.ui.VvfxEase
 import com.vvfx.core.ui.dp
@@ -108,14 +108,14 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var compBar: View
     private lateinit var compPathRow: LinearLayout
     private lateinit var compPathScroll: HorizontalScrollView
-    private lateinit var selectTool: SquircleToolButton
+    private lateinit var selectTool: ToolButton
     private var shownPath: List<String>? = null
     private lateinit var visuals: EditorVisuals
     private lateinit var panels: Map<PanelKind, EditorPanel>
 
     /** Tool buttons that light up while their panel is open. */
-    private val panelTools = mutableMapOf<PanelKind, SquircleToolButton>()
-    private val selectionTools = mutableListOf<SquircleToolButton>()
+    private val panelTools = mutableMapOf<PanelKind, ToolButton>()
+    private val selectionTools = mutableListOf<ToolButton>()
 
     /** 0 = tool bar showing, 1 = panel fully open. Animated between the two. */
     private var openFraction = 0f
@@ -368,20 +368,15 @@ class EditorActivity : AppCompatActivity() {
 
     private fun setupTools() {
         val row = findViewById<LinearLayout>(R.id.toolsRow)
-        fun tool(icon: Int, label: String, tint: Int = VvfxColors.TEXT_PRIMARY, action: () -> Unit): SquircleToolButton {
-            val b = SquircleToolButton(this, icon, label, tint)
+        val pinned = findViewById<LinearLayout>(R.id.pinnedTools)
+        fun tool(icon: Int, label: String, tint: Int = VvfxColors.ICON, into: LinearLayout = row, action: () -> Unit): ToolButton {
+            val b = ToolButton(this, icon, label, tint)
             b.setOnClickListener { action() }
-            row.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            into.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             return b
         }
-        fun divider() = row.addView(
-            View(this).apply { setBackgroundColor(VvfxColors.BORDER) },
-            LinearLayout.LayoutParams(dp(1), dp(36)).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                marginStart = dp(4)
-                marginEnd = dp(4)
-            },
-        )
+        // A gap groups the tools; no rule lines.
+        fun gap() = row.addView(View(this), LinearLayout.LayoutParams(dp(12), 1))
 
         tool(UiR.drawable.ic_timeline, "Timeline") {
             vm.select(null)
@@ -399,27 +394,27 @@ class EditorActivity : AppCompatActivity() {
                 showTextEditor(id)
             }
         }
-        divider()
+        gap()
         panelTools[PanelKind.EFFECTS] = tool(UiR.drawable.ic_effect, "Effects") { vm.openPanel(PanelKind.EFFECTS) }
         panelTools[PanelKind.COLOR] = tool(UiR.drawable.ic_color, "Color") { vm.openPanel(PanelKind.COLOR) }
         tool(UiR.drawable.ic_adjust, "Adjust") { vm.addAdjustment() }
         tool(UiR.drawable.ic_null, "Null") { vm.addNull() }
-        divider()
+        gap()
         selectTool = tool(UiR.drawable.ic_select, "Select") { vm.toggleSelectMode() }
         tool(UiR.drawable.ic_precomp, "Precompose") {
             val (clips, layers) = vm.precomposeTargets()
             showPrecomposeDialog(clips, layers)
         }
-        divider()
-        tool(UiR.drawable.ic_keyframe, "Keyframe", tint = VvfxColors.KEYFRAME) {
+        tool(UiR.drawable.ic_bookmark, "Bookmark") { addBookmarkAtPlayhead() }
+
+        // Pinned: the editing tools used over and over while cutting.
+        tool(UiR.drawable.ic_keyframe, "Keyframe", tint = VvfxColors.KEYFRAME, into = pinned) {
             vm.pause()
             vm.keyframeAtPlayhead()
         }
-        tool(UiR.drawable.ic_bookmark, "Bookmark") { addBookmarkAtPlayhead() }
-        divider()
-        tool(UiR.drawable.ic_split, "Split") { vm.split() }
-        selectionTools += tool(UiR.drawable.ic_duplicate, "Duplicate") { vm.duplicateSelected() }
-        selectionTools += tool(UiR.drawable.ic_delete, "Delete", tint = VvfxColors.RED) { vm.deleteSelected() }
+        tool(UiR.drawable.ic_split, "Split", into = pinned) { vm.split() }
+        selectionTools += tool(UiR.drawable.ic_duplicate, "Duplicate", into = pinned) { vm.duplicateSelected() }
+        selectionTools += tool(UiR.drawable.ic_delete, "Delete", tint = VvfxColors.RED, into = pinned) { vm.deleteSelected() }
     }
 
     private fun setupTimeline() {
@@ -509,7 +504,8 @@ class EditorActivity : AppCompatActivity() {
         if (h == 0) return
         laidOutHeight = h
         val t = openFraction
-        val toolFull = resources.getDimensionPixelSize(UiR.dimen.vvfx_tool_bar_height)
+        // Taller than the default when the phone's text size is large, so labels never clip.
+        val toolFull = maxOf(resources.getDimensionPixelSize(UiR.dimen.vvfx_tool_bar_height), ToolButton.naturalHeight(this))
         val panelOpen = panelOpenHeight()
         val previewClosed = (h * PREVIEW_FRACTION).roundToInt()
         val bar = if (compBar.visibility == View.VISIBLE) dp(COMP_BAR_DP) else 0
@@ -640,7 +636,7 @@ class EditorActivity : AppCompatActivity() {
                 TextView(this).apply {
                     text = if (i == 0) "Project" else name
                     textSize = 13f
-                    setTextColor(if (last) VvfxColors.CYAN else VvfxColors.TEXT_SECONDARY)
+                    setTextColor(if (last) VvfxColors.ACCENT else VvfxColors.TEXT_SECONDARY)
                     if (last) typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(6), 0, dp(6), 0)
@@ -774,7 +770,7 @@ class EditorActivity : AppCompatActivity() {
                     setSpan(android.text.style.RelativeSizeSpan(0.86f), start, length, 0)
                 }
                 setTextColor(VvfxColors.TEXT_PRIMARY)
-                buttonTintList = android.content.res.ColorStateList.valueOf(VvfxColors.CYAN)
+                buttonTintList = android.content.res.ColorStateList.valueOf(VvfxColors.ACCENT)
                 setPadding(dp(8), dp(8), 0, dp(8))
             }
             val leave = option(
@@ -1007,7 +1003,7 @@ class EditorActivity : AppCompatActivity() {
                 setSpan(android.text.style.RelativeSizeSpan(0.86f), start, length, 0)
             }
             setTextColor(VvfxColors.TEXT_PRIMARY)
-            buttonTintList = android.content.res.ColorStateList.valueOf(VvfxColors.CYAN)
+            buttonTintList = android.content.res.ColorStateList.valueOf(VvfxColors.ACCENT)
             setPadding(dp(8), dp(6), 0, dp(6))
         }
         body.addView(header("Apply to"))

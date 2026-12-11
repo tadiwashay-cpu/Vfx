@@ -73,9 +73,9 @@ class TransformOverlayView @JvmOverloads constructor(
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1.5f)
-        color = VvfxColors.CYAN
+        color = VvfxColors.ACCENT
     }
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = VvfxColors.CYAN }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = VvfxColors.ACCENT }
     private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1f)
@@ -84,7 +84,7 @@ class TransformOverlayView @JvmOverloads constructor(
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1f)
-        color = VvfxColors.withAlpha(VvfxColors.CYAN, 0.8f)
+        color = VvfxColors.withAlpha(VvfxColors.ACCENT, 0.8f)
         pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
     }
     private val rect = RectF()

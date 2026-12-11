@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="@color/vvfx_bg_surface" />
-    <stroke android:width="@dimen/vvfx_border_width" android:color="@color/vvfx_accent_cyan_dim" />
-    <corners android:radius="@dimen/vvfx_radius_panel" />
-</shape>
