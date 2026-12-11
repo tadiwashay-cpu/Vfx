@@ -39,6 +39,7 @@ import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.ExportPreset
 import com.vvfx.core.model.ExportProgress
 import com.vvfx.core.model.FrameBlend
+import com.vvfx.core.model.Retime
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.Retimed
@@ -204,7 +205,8 @@ class ExportEngine(context: Context) {
                 GainPan(gain, mainLayer.pan)
             }
             val videoEffects = videoEffectsFor(project, clip, preset, width, height)
-            val blended = clip.isRetimed && mainLayer.frameBlend != FrameBlend.OFF
+            // v_Retime picks source frames itself, so it needs the still-image clock too.
+            val blended = (clip.isRetimed && mainLayer.frameBlend != FrameBlend.OFF) || Retime.effectOf(clip) != null
             if (!blended) {
                 mainSequence.addItem(
                     EditedMediaItem.Builder(clippedItem(clip.uri, clip.trimInUs, clip.trimOutUs))

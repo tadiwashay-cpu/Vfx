@@ -18,9 +18,11 @@ import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.FrameRecipe
+import com.vvfx.core.model.MotionFx
 import com.vvfx.core.model.OverlayDraw
 import com.vvfx.core.model.TextDraw
 import com.vvfx.core.model.TransformValues
+import com.vvfx.core.model.WarpBake
 import com.vvfx.feature.effects.FrameRecipeProvider
 import com.vvfx.feature.effects.lut.LutStore
 import com.vvfx.feature.effects.text.TextEngine
@@ -60,6 +62,9 @@ internal class FxRenderer(
         GLOW_COMBINE(FxShaders.GLOW_COMBINE), OVERLAY(FxShaders.OVERLAY),
         PLACE_OES(FxShaders.PLACE_OES), BLEND(FxShaders.BLEND), FLATTEN(FxShaders.FLATTEN),
         FRAME_MIX(FxShaders.FRAME_MIX), FRAME_WARP(FxShaders.FRAME_WARP),
+        WARP(FxShaders.WARP), LENS_BLUR(FxShaders.LENS_BLUR), GLOW_PREP(FxShaders.GLOW_PREP),
+        FILM_GLOW_COMBINE(FxShaders.FILM_GLOW_COMBINE), DETAIL_SHARPEN(FxShaders.DETAIL_SHARPEN),
+        UNSHARP(FxShaders.UNSHARP), BRIGHTNESS_CONTRAST(FxShaders.BRIGHTNESS_CONTRAST), EXPOSURE(FxShaders.EXPOSURE),
     }
 
     /**
@@ -395,6 +400,109 @@ internal class FxRenderer(
                     }
                     cur = out
                 }
+                EffectType.V_SHAKE, EffectType.V_TWITCH, EffectType.V_BLUR_MO, EffectType.V_FLICKER -> {
+                    val bake = node.warp ?: continue
+                    if (bake.isIdentity) continue
+                    val out = reg()
+                    steps += Step(Kind.WARP, intArrayOf(cur), out) { p, _ -> setWarp(p, bake) }
+                    cur = out
+                }
+                EffectType.V_LENS_BLUR -> {
+                    val radius = node.param("radius") * LENS_PX_PER_IRIS * scale
+                    if (radius < 0.5f || node.param("mix") >= 100f) continue
+                    val out = reg()
+                    steps += Step(Kind.LENS_BLUR, intArrayOf(cur), out) { p, _ ->
+                        p.set2f("uTexel", 1f / width, 1f / height)
+                        p.set1f("uRadius", radius)
+                        val sides = node.param("sides").toInt()
+                        p.set1f("uSides", if (sides == 0) 0f else sides + 2f)
+                        p.set1f("uRot", Math.toRadians(node.param("rotation").toDouble()).toFloat())
+                        p.set1f("uGamma", node.param("gamma").coerceIn(1f, 8f))
+                        p.set1f("uBoost", node.param("boost") / 25f)
+                        p.set1f("uThreshold", node.param("threshold") / 100f)
+                        p.set1f("uMix", node.param("mix") / 100f)
+                    }
+                    cur = out
+                }
+                EffectType.V_FILM_GLOW -> {
+                    val intensity = node.param("intensity")
+                    if (intensity <= 0f) continue
+                    val prep = reg()
+                    steps += Step(Kind.GLOW_PREP, intArrayOf(cur), prep) { p, _ ->
+                        p.set1f("uThreshold", node.param("threshold") / 100f)
+                        p.set1f("uDesat", node.param("desaturation") / 100f)
+                        p.set3f("uScale", floatArrayOf(node.param("redScale") / 100f, node.param("greenScale") / 100f, node.param("blueScale") / 100f))
+                    }
+                    val radius = node.param("radius").coerceAtLeast(1f) * scale
+                    val tight = blur(steps, prep, radius, reg)
+                    val wide = blur(steps, tight, radius * 3f, reg)
+                    val out = reg()
+                    val base = cur
+                    steps += Step(Kind.FILM_GLOW_COMBINE, intArrayOf(base, tight, wide), out) { p, inputs ->
+                        p.bindTexture("uGlow", 1, inputs[1])
+                        p.bindTexture("uGlowWide", 2, inputs[2])
+                        p.set1f("uIntensity", intensity / 2f)
+                        p.set1f("uMode", node.param("mode"))
+                    }
+                    cur = out
+                }
+                EffectType.V_SHARPEN -> {
+                    val amount = node.param("amount")
+                    if (amount <= 0f) continue
+                    val r = node.param("smallSize") * (node.param("width") / 20f) * scale
+                    val b1 = blur(steps, cur, r * 0.75f, reg)
+                    val b2 = blur(steps, cur, r * 2.5f, reg)
+                    val b3 = blur(steps, cur, r * 7f, reg)
+                    val out = reg()
+                    steps += Step(Kind.DETAIL_SHARPEN, intArrayOf(cur, b1, b2, b3), out) { p, inputs ->
+                        p.bindTexture("uB1", 1, inputs[1])
+                        p.bindTexture("uB2", 2, inputs[2])
+                        p.bindTexture("uB3", 3, inputs[3])
+                        p.set4f("uBands", node.param("tiny"), node.param("small"), node.param("medium"), node.param("large"))
+                        p.set1f("uAmount", amount)
+                        p.set1f("uEdge", node.param("edgeThreshold") * 0.1f)
+                        p.set1f("uLuma", node.param("luma"))
+                        p.set1f("uChroma", node.param("chroma"))
+                    }
+                    cur = out
+                }
+                EffectType.UNSHARP -> {
+                    val amount = node.param("amount")
+                    if (amount <= 0f) continue
+                    val blurred = blur(steps, cur, node.param("radius").coerceAtLeast(0.5f) * 2f * scale, reg)
+                    val out = reg()
+                    steps += Step(Kind.UNSHARP, intArrayOf(cur, blurred), out) { p, inputs ->
+                        p.bindTexture("uBlur", 1, inputs[1])
+                        p.set1f("uAmount", amount / 100f)
+                        p.set1f("uThreshold", node.param("threshold") / 255f)
+                    }
+                    cur = out
+                }
+                EffectType.BRIGHTNESS_CONTRAST -> {
+                    val b = node.param("brightness")
+                    val c = node.param("contrast")
+                    if (b == 0f && c == 0f) continue
+                    val out = reg()
+                    steps += Step(Kind.BRIGHTNESS_CONTRAST, intArrayOf(cur), out) { p, _ ->
+                        p.set1f("uBrightness", b / 100f)
+                        p.set1f("uContrast", if (c >= 0f) 1f + c / 50f else 1f + c / 100f)
+                    }
+                    cur = out
+                }
+                EffectType.EXPOSURE -> {
+                    val ev = node.param("exposure")
+                    val offset = node.param("offset")
+                    val gamma = node.param("gamma").coerceAtLeast(0.01f)
+                    if (ev == 0f && offset == 0f && gamma == 1f) continue
+                    val out = reg()
+                    steps += Step(Kind.EXPOSURE, intArrayOf(cur), out) { p, _ ->
+                        p.set1f("uGain", Math.pow(2.0, ev.toDouble()).toFloat())
+                        p.set1f("uOffset", offset)
+                        p.set1f("uInvGamma", 1f / gamma)
+                    }
+                    cur = out
+                }
+                EffectType.V_RETIME -> Unit
                 else -> {
                     val kind = when (node.type) {
                         EffectType.SHARPEN -> Kind.SHARPEN
@@ -406,7 +514,7 @@ internal class FxRenderer(
                         EffectType.MIRROR -> Kind.MIRROR
                         EffectType.INVERT -> Kind.INVERT
                         EffectType.MONO -> Kind.MONO
-                        EffectType.BLUR, EffectType.GLOW -> null
+                        else -> null
                     } ?: continue
                     val out = reg()
                     steps += Step(kind, intArrayOf(cur), out) { p, _ -> setNodeUniforms(p, node, scale, time) }
@@ -425,6 +533,22 @@ internal class FxRenderer(
         val v = reg()
         steps += Step(Kind.BLUR, intArrayOf(h), v) { p, _ -> p.set2f("uStep", 0f, spacing / height) }
         return v
+    }
+
+    private fun setWarp(p: FxProgram, bake: WarpBake) {
+        val (rw, rh) = MotionFx.frameSize(width.toFloat() / height)
+        p.set2f("uRef", rw, rh)
+        val samples = bake.samples.coerceIn(1, WarpBake.MAX_SAMPLES)
+        // Padded with a copy of the last sample: the shader blends each sample toward the next.
+        val padded = bake.rows.copyOf((samples + 1) * 18)
+        System.arraycopy(bake.rows, (samples - 1) * 18, padded, samples * 18, 18)
+        p.set3fv("uRows", padded, (samples + 1) * 6)
+        p.set1f("uSamples", samples.toFloat())
+        p.set1f("uSplit", if (bake.rgbSplit) 1f else 0f)
+        p.set1f("uWrap", bake.wrap.toFloat())
+        p.set3f("uGain", bake.gain)
+        p.set3f("uTint", bake.tint)
+        p.set1f("uTintMix", bake.tintMix)
     }
 
     private fun setNodeUniforms(p: FxProgram, node: Effect, scale: Float, time: Float) {
@@ -613,6 +737,8 @@ internal class FxRenderer(
     // endregion
 
     private companion object {
+        /** v_LensBlur radius in reference pixels per unit of iris scale. */
+        const val LENS_PX_PER_IRIS = 2f
         const val TAG = "FxRenderer"
         /** Matches the `uRows[32]` array size in the shaders. */
         const val MAX_MOTION_SAMPLES = 16

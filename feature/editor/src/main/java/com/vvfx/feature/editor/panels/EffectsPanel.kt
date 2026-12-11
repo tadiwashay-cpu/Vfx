@@ -38,13 +38,25 @@ import com.vvfx.feature.editor.EditorViewModel
  * stop animating. Once a setting is animated, moving its slider sets a keyframe at the playhead.
  * Tapping a card selects it (highlighted).
  */
-class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPanel(context) {
+class EffectsPanel(
+    context: Context,
+    private val vm: EditorViewModel,
+    private val onImportPreset: () -> Unit,
+    private val onShowPresetLog: () -> Unit,
+) : EditorPanel(context) {
 
     private val scroll = NestedScrollView(context)
     private val content = context.vertical().apply { setPadding(dp(14), dp(4), dp(14), dp(16)) }
-    private val empty = context.bodyText("Select a video or an adjustment layer, or move the playhead over a video, to add effects.").apply {
+    private val empty = context.vertical().apply {
         gravity = Gravity.CENTER
         setPadding(dp(24), 0, dp(24), 0)
+        addView(
+            context.bodyText("Select a video or an adjustment layer, or move the playhead over a video, to add effects.").apply { gravity = Gravity.CENTER },
+        )
+        addView(
+            presetActions(context).apply { gravity = Gravity.CENTER },
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(12) },
+        )
     }
     private val title = context.titleText()
     private val subtitle = context.monoText()
@@ -78,9 +90,32 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
         content.addView(keyframeBar)
         content.addView(stackEmpty)
         content.addView(stackBox)
-        content.addView(context.sectionLabel("Add effect"))
+        content.addView(context.sectionLabel("After Effects presets"))
+        content.addView(presetActions(context))
+        content.addView(context.sectionLabel("v_ effects"))
+        content.addView(palette(EffectType.vEffects))
+        content.addView(context.sectionLabel("Built-in effects"))
+        content.addView(palette(EffectType.entries - EffectType.vEffects.toSet()))
+    }
+
+    /** Import an .ffx, and the log of effects presets asked for that VVFX doesn't have yet. */
+    private fun presetActions(context: Context): ChipGroup = ChipGroup(context).apply {
+        chipSpacingHorizontal = dp(6)
+        addView(actionChip(context, "Import .ffx preset", UiR.drawable.ic_add, onImportPreset))
+        addView(actionChip(context, "Import log", null, onShowPresetLog))
+    }
+
+    private fun actionChip(context: Context, label: String, icon: Int?, onClick: () -> Unit) = Chip(context).apply {
+        text = label
+        isCheckable = false
+        icon?.let { setChipIconResource(it); chipIconSize = dp(14f).toFloat() }
+        pressScale()
+        setOnClickListener { onClick() }
+    }
+
+    private fun palette(types: List<EffectType>): ChipGroup {
         val palette = ChipGroup(context).apply { chipSpacingHorizontal = dp(6); chipSpacingVertical = dp(2) }
-        EffectType.entries.forEach { type ->
+        types.forEach { type ->
             palette.addView(
                 Chip(context).apply {
                     text = type.label
@@ -92,7 +127,7 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
                 },
             )
         }
-        content.addView(palette)
+        return palette
     }
 
     override fun bind(state: EditorState, positionUs: Long) {
@@ -147,7 +182,7 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
                         },
                     )
                 }
-                mirrorGroups["${e.id}/${spec.key}"]?.selectIndex(e.param(spec.key).toInt())
+                mirrorGroups["${e.id}/${spec.key}"]?.selectIndex((e.param(spec.key) - spec.min).toInt())
             }
         }
         styleCards(effects)
@@ -225,18 +260,20 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
     }
 
     private fun paramControl(clipId: String, effect: Effect, spec: ParamSpec): View {
-        if (effect.type == EffectType.MIRROR && spec.key == "mode") {
+        val choices = EffectType.choices(effect.type, spec.key)
+        if (choices != null && choices.size <= 4 && choices.first() != "Off") {
             val group = ChipGroup(context).apply {
                 isSingleLine = false
                 chipSpacingHorizontal = dp(6)
-                setChoices(EffectType.mirrorModes, effect.param("mode").toInt()) { i ->
-                    vm.setEffectParam(clipId, effect.id, "mode", i.toFloat(), true)
+                setChoices(choices, (effect.param(spec.key) - spec.min).toInt()) { i ->
+                    selectedEffectId = effect.id
+                    vm.setEffectParam(clipId, effect.id, spec.key, spec.min + i, true)
                 }
             }
             mirrorGroups["${effect.id}/${spec.key}"] = group
             return group
         }
-        val row = context.propertyRow(spec.label, spec.min, spec.max, spec.default, spec.steps, format = { formatParam(spec, it) }) { v, f ->
+        val row = context.propertyRow(spec.label, spec.min, spec.max, spec.default, spec.steps, format = { formatParam(effect.type, spec, it) }) { v, f ->
             selectedEffectId = effect.id
             vm.setEffectParam(clipId, effect.id, spec.key, v, f)
         }
@@ -254,8 +291,9 @@ class EffectsPanel(context: Context, private val vm: EditorViewModel) : EditorPa
         return row
     }
 
-    private fun formatParam(spec: ParamSpec, v: Float): String = when {
-        spec.key == "hue" -> "%.0f°".format(v)
+    private fun formatParam(type: EffectType, spec: ParamSpec, v: Float): String = when {
+        EffectType.choices(type, spec.key) != null -> EffectType.choices(type, spec.key)!!.getOrElse((v - spec.min).toInt()) { "%.0f".format(v) }
+        spec.key == "hue" || spec.key.endsWith("Direction") || spec.key == "rotation" || spec.key == "rotate" -> "%.0f°".format(v)
         spec.max <= 2f -> "%.2f".format(v)
         else -> "%.0f".format(v)
     }

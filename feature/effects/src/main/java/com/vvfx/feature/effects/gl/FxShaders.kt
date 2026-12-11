@@ -441,6 +441,236 @@ void main() {
 }
 """
 
+    // region v_ effects ------------------------------------------------------------------------------
+
+    /**
+     * v_Shake, v_Twitch, v_BlurMoCurves and v_Flicker: each output pixel averages up to 8 shutter
+     * samples (with 3 more blended between each pair, so streaks are smooth), each mapped back to the source by its own inverse transform (per colour channel
+     * when the channels shake apart). Positions are in reference pixels: `uRef` is the frame size
+     * with its short side at 1080. Rows: sample i, channel c at uRows[(i*3+c)*2] and [+1], then a
+     * copy of the last sample.
+     */
+    const val WARP = HEADER + """
+uniform vec2 uRef;
+uniform vec3 uRows[54];
+uniform float uSamples;
+uniform float uSplit;
+uniform float uWrap;
+uniform vec3 uGain;
+uniform vec3 uTint;
+uniform float uTintMix;
+
+vec4 tap(vec2 uv) {
+  vec2 w = uv;
+  if (uWrap > 1.5) {
+    w = 1.0 - abs(mod(uv, 2.0) - 1.0);
+  } else if (uWrap > 0.5) {
+    w = fract(uv);
+  }
+  vec4 c = texture2D(uTex, clamp(w, 0.0, 1.0));
+  if (uWrap < 0.5) {
+    vec2 inside = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+    c.a *= inside.x * inside.y;
+  }
+  return c;
+}
+
+vec4 sampleRows(vec3 r0, vec3 r1, vec3 r2, vec3 r3, vec3 r4, vec3 r5, vec3 p) {
+  vec4 c = tap(vec2(dot(r0, p), dot(r1, p)) / uRef + 0.5);
+  if (uSplit > 0.5) {
+    vec4 g = tap(vec2(dot(r2, p), dot(r3, p)) / uRef + 0.5);
+    vec4 b = tap(vec2(dot(r4, p), dot(r5, p)) / uRef + 0.5);
+    c = vec4(c.r, g.g, b.b, max(c.a, max(g.a, b.a)));
+  }
+  return c;
+}
+
+void main() {
+  vec3 p = vec3((vUv - 0.5) * uRef, 1.0);
+  vec3 acc = vec3(0.0);
+  float cov = 0.0;
+  float n = 0.0;
+  vec3 first = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    if (float(i) >= uSamples) break;
+    // Sample i blended toward sample i + 1 (the rows are padded with a copy of the last).
+    float steps = float(i + 1) >= uSamples ? 1.0 : 4.0;
+    for (int k = 0; k < 4; k++) {
+      if (float(k) >= steps) break;
+      float f = float(k) * 0.25;
+      vec4 c = sampleRows(
+        mix(uRows[i * 6], uRows[i * 6 + 6], f), mix(uRows[i * 6 + 1], uRows[i * 6 + 7], f),
+        mix(uRows[i * 6 + 2], uRows[i * 6 + 8], f), mix(uRows[i * 6 + 3], uRows[i * 6 + 9], f),
+        mix(uRows[i * 6 + 4], uRows[i * 6 + 10], f), mix(uRows[i * 6 + 5], uRows[i * 6 + 11], f), p);
+      if (n < 0.5) first = c.rgb;
+      acc += c.rgb * c.a;
+      cov += c.a;
+      n += 1.0;
+    }
+  }
+  vec3 col = cov > 0.0001 ? acc / cov : first;
+  col *= uGain;
+  float l = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(col, l * uTint * 1.3, uTintMix);
+  gl_FragColor = vec4(col, cov / n);
+}
+"""
+
+    /**
+     * v_LensBlur: a camera-lens blur. 64 taps on a golden-angle spiral fill a disc, or a polygon
+     * iris with `uSides` blades; taps are averaged in a gamma-raised space and bright ones are
+     * boosted, so highlights bloom into bokeh shapes the way they do through a real lens.
+     */
+    const val LENS_BLUR = HEADER + """
+uniform vec2 uTexel;
+uniform float uRadius;
+uniform float uSides;
+uniform float uRot;
+uniform float uGamma;
+uniform float uBoost;
+uniform float uThreshold;
+uniform float uMix;
+void main() {
+  vec4 orig = texture2D(uTex, vUv);
+  vec3 acc = vec3(0.0);
+  float wsum = 0.0;
+  float alpha = 0.0;
+  float seg = 6.2831853 / max(uSides, 3.0);
+  for (int i = 0; i < 64; i++) {
+    float fi = float(i) + 0.5;
+    float r = sqrt(fi / 64.0);
+    float a = fi * 2.3999632;
+    if (uSides >= 3.0) {
+      float k = mod(a - uRot, seg) - seg * 0.5;
+      r *= cos(seg * 0.5) / cos(k);
+    }
+    vec2 d = vec2(cos(a), sin(a)) * r * uRadius * uTexel;
+    vec4 s = texture2D(uTex, vUv + d);
+    vec3 lin = pow(max(s.rgb, 0.0), vec3(uGamma));
+    float l = dot(s.rgb, vec3(0.299, 0.587, 0.114));
+    float w = 1.0 + uBoost * smoothstep(uThreshold, 1.0, l);
+    acc += lin * w;
+    wsum += w;
+    alpha += s.a;
+  }
+  vec3 c = pow(acc / wsum, vec3(1.0 / uGamma));
+  gl_FragColor = mix(vec4(c, alpha / 64.0), orig, uMix);
+}
+"""
+
+    /** v_FilmGlow stage 1: bright parts, desaturated and scaled per channel. */
+    const val GLOW_PREP = HEADER + """
+uniform float uThreshold;
+uniform float uDesat;
+uniform vec3 uScale;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  float l = dot(src.rgb, vec3(0.299, 0.587, 0.114));
+  float k = smoothstep(uThreshold, min(uThreshold + 0.25, 1.0), l);
+  vec3 c = mix(src.rgb, vec3(l), uDesat) * k * uScale;
+  gl_FragColor = vec4(c, src.a);
+}
+"""
+
+    /** v_FilmGlow stage 3: a tight and a wide glow, put back by screen, add or normal. */
+    const val FILM_GLOW_COMBINE = HEADER + """
+uniform sampler2D uGlow;
+uniform sampler2D uGlowWide;
+uniform float uIntensity;
+uniform float uMode;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 g = (texture2D(uGlow, vUv).rgb * 0.55 + texture2D(uGlowWide, vUv).rgb * 0.45) * uIntensity;
+  vec3 c;
+  if (uMode > 1.5) {
+    c = mix(src.rgb, clamp(g, 0.0, 1.0), clamp(max(g.r, max(g.g, g.b)), 0.0, 1.0));
+  } else if (uMode > 0.5) {
+    c = src.rgb + g;
+  } else {
+    c = 1.0 - (1.0 - src.rgb) * (1.0 - clamp(g, 0.0, 1.0));
+  }
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), src.a);
+}
+"""
+
+    /**
+     * v_Sharpen: detail bands from three blurs (tiny, small, medium, large), each scaled, ignored
+     * below the edge threshold, then split into luma and chroma parts.
+     */
+    const val DETAIL_SHARPEN = HEADER + """
+uniform sampler2D uB1;
+uniform sampler2D uB2;
+uniform sampler2D uB3;
+uniform vec4 uBands;
+uniform float uAmount;
+uniform float uEdge;
+uniform float uLuma;
+uniform float uChroma;
+vec3 gate(vec3 d) {
+  float m = max(abs(d.r), max(abs(d.g), abs(d.b)));
+  return d * smoothstep(uEdge * 0.5, uEdge, m);
+}
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 b1 = texture2D(uB1, vUv).rgb;
+  vec3 b2 = texture2D(uB2, vUv).rgb;
+  vec3 b3 = texture2D(uB3, vUv).rgb;
+  vec3 d = gate(src.rgb - b1) * uBands.x + gate(b1 - b2) * uBands.y + gate(b2 - b3) * uBands.z;
+  d += gate(b3 - (b1 + b2 + b3) / 3.0) * uBands.w;
+  float dl = dot(d, vec3(0.299, 0.587, 0.114));
+  vec3 detail = vec3(dl) * uLuma + (d - vec3(dl)) * uChroma;
+  gl_FragColor = vec4(clamp(src.rgb + detail * uAmount, 0.0, 1.0), src.a);
+}
+"""
+
+    /** Unsharp Mask: adds back the difference from a blur where it beats the threshold. */
+    const val UNSHARP = HEADER + """
+uniform sampler2D uBlur;
+uniform float uAmount;
+uniform float uThreshold;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 d = src.rgb - texture2D(uBlur, vUv).rgb;
+  float m = abs(dot(d, vec3(0.299, 0.587, 0.114)));
+  float k = uThreshold <= 0.0 ? 1.0 : step(uThreshold, m);
+  gl_FragColor = vec4(clamp(src.rgb + d * uAmount * k, 0.0, 1.0), src.a);
+}
+"""
+
+    /**
+     * Brightness & Contrast: brightness bends the curve (black and white stay put, like the
+     * modern After Effects version), contrast steepens it about mid-grey.
+     */
+    const val BRIGHTNESS_CONTRAST = HEADER + """
+uniform float uBrightness;
+uniform float uContrast;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = clamp(src.rgb, 0.0, 1.0);
+  if (uBrightness > 0.0) {
+    c = 1.0 - pow(1.0 - c, vec3(1.0 + uBrightness));
+  } else {
+    c = pow(c, vec3(1.0 - uBrightness));
+  }
+  c = (c - 0.5) * uContrast + 0.5;
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), src.a);
+}
+"""
+
+    /** Exposure: stops of gain, then offset, then gamma correction. */
+    const val EXPOSURE = HEADER + """
+uniform float uGain;
+uniform float uOffset;
+uniform float uInvGamma;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = max(src.rgb * uGain + uOffset, 0.0);
+  gl_FragColor = vec4(clamp(pow(c, vec3(uInvGamma)), 0.0, 1.0), src.a);
+}
+"""
+
+    // endregion
+
     /** Frame mix: cross-fade from A (`uTex`) to B by `uWeight`. */
     const val FRAME_MIX = HEADER + """
 uniform sampler2D uTexB;
@@ -574,5 +804,7 @@ void main() {
             "glow_combine" to GLOW_COMBINE, "overlay" to OVERLAY, "place_oes" to PLACE_OES, "blend" to BLEND, "flatten" to FLATTEN,
             "fit_oes" to FIT_OES, "frame_mix" to FRAME_MIX, "luma_down" to LUMA_DOWN, "flow_coarse" to FLOW_COARSE,
             "flow_fine" to FLOW_FINE, "flow_smooth" to FLOW_SMOOTH, "frame_warp" to FRAME_WARP,
+            "warp" to WARP, "lens_blur" to LENS_BLUR, "glow_prep" to GLOW_PREP, "film_glow_combine" to FILM_GLOW_COMBINE,
+            "detail_sharpen" to DETAIL_SHARPEN, "unsharp" to UNSHARP, "brightness_contrast" to BRIGHTNESS_CONTRAST, "exposure" to EXPOSURE,
         )
 }

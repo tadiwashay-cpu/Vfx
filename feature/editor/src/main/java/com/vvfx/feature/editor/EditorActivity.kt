@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -40,6 +41,8 @@ import com.vvfx.core.model.BookmarkColors
 import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.ExportPreset
+import com.vvfx.core.model.FfxPreset
+import com.vvfx.core.model.PresetImport
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.NullClip
@@ -152,6 +155,15 @@ class EditorActivity : AppCompatActivity() {
     }
     private val pickLut = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { vm.importLut(it, displayName(it), lutTarget) }
+    }
+    private val pickPreset = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@registerForActivityResult
+        val name = displayName(uri, "Preset")
+        lifecycleScope.launch {
+            vm.readPreset(uri)
+                .onSuccess { showPresetDialog(it, name) }
+                .onFailure { message("$name isn't an After Effects preset (.ffx): ${it.message}") }
+        }
     }
     private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val preset = pendingExport
@@ -302,7 +314,12 @@ class EditorActivity : AppCompatActivity() {
                 onEditBookmark = ::showBookmarkEditor,
                 onRenameComp = ::showRenameCompDialog,
             ),
-            PanelKind.EFFECTS to EffectsPanel(this, vm),
+            PanelKind.EFFECTS to EffectsPanel(
+                this,
+                vm,
+                onImportPreset = { pickPreset.launch(arrayOf("*/*")) },
+                onShowPresetLog = ::showPresetLog,
+            ),
             PanelKind.COLOR to ColorPanel(this, vm) { clipId ->
                 lutTarget = clipId
                 pickLut.launch(arrayOf("*/*"))
@@ -925,11 +942,164 @@ class EditorActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun displayName(uri: Uri): String = runCatching {
+    private fun displayName(uri: Uri, fallback: String = "LUT"): String = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
-    }.getOrNull()?.substringBeforeLast('.') ?: "LUT"
+    }.getOrNull()?.substringBeforeLast('.') ?: fallback
+
+    /**
+     * After an .ffx is read: shows what each of its effects becomes and what is missing, and asks
+     * where it goes (the clip, an adjustment layer over it, or one at the playhead) and whether it
+     * keeps its own timing or stretches to fit.
+     */
+    private fun showPresetDialog(preset: FfxPreset, name: String) {
+        vm.pause()
+        val conv = PresetImport.convert(preset)
+        val target = vm.gradeTarget()
+        val targetName = target?.displayName
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        fun line(text: CharSequence, color: Int = VvfxColors.TEXT_SECONDARY, size: Float = 13f, top: Int = 2) = TextView(this).apply {
+            this.text = text
+            setTextColor(color)
+            textSize = size
+            setPadding(0, dp(top), 0, 0)
+        }
+        fun header(text: String) = line(text, VvfxColors.TEXT_PRIMARY, 14f, top = 14)
+        val seconds = preset.animatedSpanSec
+        val info = "${preset.width}×${preset.height} · ${"%.3g".format(preset.fps)} fps"
+        body.addView(line(if (seconds > 0) "$info · animates for ${"%.2f".format(seconds)} s" else info))
+        if (conv.mapped.isNotEmpty()) {
+            body.addView(header("Becomes"))
+            conv.mapped.forEach { (from, to) -> body.addView(line("$from  →  $to")) }
+        }
+        if (conv.opacity != null) body.addView(line("Layer opacity  →  clip opacity"))
+        if (conv.missingEffects.isNotEmpty()) {
+            body.addView(header("Not in VVFX yet"))
+            conv.missingEffects.forEach { body.addView(line("${it.effect}: ${it.message}", VvfxColors.KEYFRAME)) }
+        }
+        val partial = conv.notes.filterNot { it.missing }
+        if (partial.isNotEmpty()) {
+            body.addView(header("Partly supported"))
+            partial.forEach { body.addView(line("${it.effect}: ${it.message}")) }
+        }
+        if (conv.mapped.isEmpty() && conv.opacity == null) {
+            vm.presetLog.record(name, conv)
+            body.addView(line("Nothing in this preset has a VVFX version yet. It was added to the import log.", top = 14))
+            MaterialAlertDialogBuilder(this)
+                .setTitle(name)
+                .setView(ScrollView(this).apply { addView(body) })
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        fun option(title: String, detail: String) = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = android.text.SpannableStringBuilder(title).apply {
+                append("\n")
+                val start = length
+                append(detail)
+                setSpan(android.text.style.ForegroundColorSpan(VvfxColors.TEXT_SECONDARY), start, length, 0)
+                setSpan(android.text.style.RelativeSizeSpan(0.86f), start, length, 0)
+            }
+            setTextColor(VvfxColors.TEXT_PRIMARY)
+            buttonTintList = android.content.res.ColorStateList.valueOf(VvfxColors.CYAN)
+            setPadding(dp(8), dp(6), 0, dp(6))
+        }
+        body.addView(header("Apply to"))
+        val places = ArrayList<Pair<RadioButton, EditorViewModel.PresetPlacement>>()
+        if (target != null) {
+            places += option(targetName ?: "This clip", "Adds the effects to the clip's own stack") to EditorViewModel.PresetPlacement.CLIP
+            if (target !is EffectClip) {
+                places += option("New adjustment layer over it", "Same length as $targetName; affects everything below") to
+                    EditorViewModel.PresetPlacement.ADJUSTMENT_OVER_CLIP
+            }
+        }
+        places += option(
+            "New adjustment layer at the playhead",
+            if (seconds > 0) "As long as the preset's animation" else "3 seconds long",
+        ) to EditorViewModel.PresetPlacement.ADJUSTMENT_AT_PLAYHEAD
+        val placeGroup = RadioGroup(this).apply {
+            places.forEach { addView(it.first) }
+            check(places.first().first.id)
+        }
+        body.addView(placeGroup)
+
+        var timingGroup: RadioGroup? = null
+        if (seconds > 0) {
+            body.addView(header("Timing"))
+            val keep = option("Keep the preset's timing", "Starts at the playhead, like applying it in After Effects")
+            val fit = option("Stretch to fit", "The animation spans the whole clip or adjustment layer")
+            val group = RadioGroup(this).apply {
+                addView(keep)
+                addView(fit)
+                check(keep.id)
+            }
+            timingGroup = group
+            body.addView(group)
+            fun sync(checkedId: Int) {
+                val atPlayhead = places.firstOrNull { it.first.id == checkedId }?.second == EditorViewModel.PresetPlacement.ADJUSTMENT_AT_PLAYHEAD
+                fit.isEnabled = !atPlayhead
+                if (atPlayhead) group.check(keep.id)
+            }
+            sync(placeGroup.checkedRadioButtonId)
+            placeGroup.setOnCheckedChangeListener { _, id -> sync(id) }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(name)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply") { _, _ ->
+                val place = places.firstOrNull { it.first.id == placeGroup.checkedRadioButtonId }?.second ?: return@setPositiveButton
+                val stretch = timingGroup?.let { g -> g.checkedRadioButtonId == g.getChildAt(1).id } ?: false
+                vm.applyPreset(preset, name, place, stretch)
+            }
+            .show()
+    }
+
+    /** The import log: effects presets asked for that VVFX doesn't have yet, to copy or share. */
+    private fun showPresetLog() {
+        val log = vm.presetLog
+        val text = log.read()
+        val tally = log.missingTally()
+        val summary = if (tally.isEmpty()) {
+            "Nothing missing so far."
+        } else {
+            "Missing, most asked for first:\n" + tally.joinToString("\n") { (fx, n) -> "• $fx ×$n" }
+        }
+        val full = if (text.isBlank()) summary else "$summary\n\n$text"
+        val view = TextView(this).apply {
+            this.text = full
+            setTextColor(VvfxColors.TEXT_SECONDARY)
+            textSize = 12f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Preset import log")
+            .setView(ScrollView(this).apply { addView(view) })
+            .setPositiveButton("Share") { _, _ ->
+                startActivity(
+                    Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "VVFX preset import log")
+                            .putExtra(Intent.EXTRA_TEXT, full),
+                        "Share import log",
+                    ),
+                )
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                log.clear()
+                message("Import log cleared")
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
 
     // endregion
 

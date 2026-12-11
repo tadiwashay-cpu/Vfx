@@ -48,6 +48,11 @@ internal class FxProgram(vertexSource: String, fragmentSource: String) {
         if (l >= 0) GLES20.glUniform2f(l, x, y)
     }
 
+    fun set4f(name: String, x: Float, y: Float, z: Float, w: Float) {
+        val l = location(name)
+        if (l >= 0) GLES20.glUniform4f(l, x, y, z, w)
+    }
+
     fun set3f(name: String, v: FloatArray) {
         val l = location(name)
         if (l >= 0) GLES20.glUniform3f(l, v[0], v[1], v[2])

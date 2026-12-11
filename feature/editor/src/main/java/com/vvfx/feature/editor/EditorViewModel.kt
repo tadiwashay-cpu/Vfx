@@ -34,6 +34,11 @@ import com.vvfx.core.model.BookmarkColors
 import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectStack
 import com.vvfx.core.model.EffectType
+import com.vvfx.core.model.Ffx
+import com.vvfx.core.model.FfxPreset
+import com.vvfx.core.model.ImportNote
+import com.vvfx.core.model.PresetImport
+import com.vvfx.core.model.PresetTarget
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.TimeFormat
@@ -576,6 +581,85 @@ class EditorViewModel @Inject constructor(
                 _messages.tryEmit("Imported ${lut.name}")
             }.onFailure { _messages.tryEmit("Couldn't import LUT: ${it.message}") }
         }
+    }
+
+    // endregion
+
+    // region After Effects presets ---------------------------------------------------------------------
+
+    /** Where an imported preset goes; see [applyPreset]. */
+    enum class PresetPlacement { CLIP, ADJUSTMENT_OVER_CLIP, ADJUSTMENT_AT_PLAYHEAD }
+
+    val presetLog: PresetLog by lazy { PresetLog(context) }
+
+    /** Reads an After Effects .ffx preset. */
+    suspend fun readPreset(uri: Uri): Result<FfxPreset> = runCatching {
+        val bytes = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Couldn't open the file")
+        }
+        Ffx.read(bytes)
+    }
+
+    /**
+     * Applies [preset]. With [stretch] its animation is stretched to the target clip's length;
+     * otherwise it keeps the preset's timing and starts at the playhead. An adjustment layer can't
+     * change a clip's timing or opacity, so v_Retime and layer opacity go to the video under it.
+     */
+    fun applyPreset(preset: FfxPreset, name: String, placement: PresetPlacement, stretch: Boolean) {
+        val p = project ?: return
+        val pos = positionUs
+        val clip = gradeTarget(p)
+        val spanUs = (preset.animatedSpanSec * 1_000_000).toLong()
+        val (start, dur) = when (placement) {
+            PresetPlacement.ADJUSTMENT_AT_PLAYHEAD -> pos to (if (spanUs > 0) spanUs else DEFAULT_CLIP_US)
+            else -> (clip ?: run { _messages.tryEmit("Select a clip first"); return }).let { it.startUs to it.durationUs }
+        }
+        val scale = if (stretch && spanUs > 0 && placement != PresetPlacement.ADJUSTMENT_AT_PLAYHEAD) dur.toDouble() / spanUs else 1.0
+        val at = if (stretch && placement != PresetPlacement.ADJUSTMENT_AT_PLAYHEAD) start else pos
+        val full = PresetImport.convert(preset, timeScale = scale)
+        val retime = full.effects.filter { it.type == EffectType.V_RETIME }
+        val extra = ArrayList<ImportNote>()
+        var selected: String? = null
+        edit { view ->
+            val video = (clip as? MediaClip) ?: (view.mainVisualAt(pos) as? MediaClip)
+            if (placement == PresetPlacement.CLIP) {
+                val target = clip ?: return@edit null
+                val conv = if (target is MediaClip || retime.isEmpty()) full else {
+                    extra += ImportNote("Twixtor", "Retiming works on video clips; it was left out for ${target.displayName}", missing = false)
+                    full.copy(effects = full.effects - retime.toSet())
+                }
+                PresetImport.apply(view, conv, PresetTarget.OnClip(target.id), at).let { (next, id) -> selected = id; next }
+            } else {
+                val effects = full.effects - retime.toSet()
+                var next = view
+                if (effects.isNotEmpty()) {
+                    val (withAdj, id) = PresetImport.apply(view, full.copy(effects = effects, opacity = null), PresetTarget.NewAdjustment(start, dur), at)
+                    next = withAdj
+                    selected = id
+                }
+                if (retime.isNotEmpty() || full.opacity != null) {
+                    if (video != null) {
+                        next = PresetImport.apply(next, full.copy(effects = retime), PresetTarget.OnClip(video.id), at).first
+                        if (selected == null) selected = video.id
+                        extra += ImportNote("Layer", "Timing and opacity changes went to ${video.displayName}, the video under the adjustment layer", missing = false)
+                    } else {
+                        extra += ImportNote("Layer", "Timing and opacity changes need a video under the playhead; none was there", missing = false)
+                    }
+                }
+                next
+            }
+        }
+        selected?.let { select(it) }
+        val conv = full.copy(notes = full.notes + extra)
+        presetLog.record(name, conv)
+        val missing = conv.missingEffects.size
+        _messages.tryEmit(
+            buildString {
+                append("Applied $name")
+                if (conv.mapped.isNotEmpty()) append(" · ${conv.mapped.size} effect${if (conv.mapped.size == 1) "" else "s"}")
+                if (missing > 0) append(" · $missing missing, see the import log")
+            },
+        )
     }
 
     // endregion
