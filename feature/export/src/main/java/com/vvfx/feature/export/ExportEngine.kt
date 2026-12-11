@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
@@ -17,6 +18,9 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
@@ -32,9 +36,12 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.vvfx.core.model.ExportPreset
 import com.vvfx.core.model.ExportProgress
+import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.Project
+import com.vvfx.core.model.Retimed
 import com.vvfx.core.model.Sound
+import com.vvfx.core.model.Speed
 import com.vvfx.core.model.VideoCodec
 import com.vvfx.core.model.fadeGain
 import com.vvfx.feature.audio.GainPan
@@ -63,6 +70,12 @@ import java.util.Locale
  * included (the effect decodes and composites them). Audio layers and the sound of overlay videos
  * become audio-only sequences with gaps that the Transformer mixes in. HDR sources are tone-mapped
  * to SDR.
+ *
+ * Retimed clips play through Media3's per-item speed, which keeps pitch; a pitch shifter is added
+ * when the clip's Keep pitch is off. A retimed main clip with frame blending can't use the decoded
+ * video as its clock, since slow motion would only deliver a frame per source frame, so a still
+ * image of the clip's length at the export frame rate stands in and the GL effect decodes and
+ * blends the clip's frames itself; that clip's sound goes in its own audio-only sequence.
  */
 @OptIn(UnstableApi::class)
 class ExportEngine(context: Context) {
@@ -159,7 +172,11 @@ class ExportEngine(context: Context) {
         val programUs = project.durationUs
         val mainLayer = project.mainLayer
 
+        // Images carry no sound: declaring audio makes the Transformer fill those items with silence.
         val mainSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+        val blendedSound = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        var blendedCursor = 0L
+        var hasBlendedSound = false
         for (clip in mainClips) {
             val gainPan = GainPanAudioProcessor { localUs ->
                 val gain = if (clip.muted) {
@@ -174,14 +191,40 @@ class ExportEngine(context: Context) {
                 Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT),
                 VvfxGlEffect(ClipRecipeProvider(project, clip)),
             )
+            val blended = clip.isRetimed && mainLayer.frameBlend != FrameBlend.OFF
+            if (!blended) {
+                mainSequence.addItem(
+                    EditedMediaItem.Builder(clippedItem(clip.uri, clip.trimInUs, clip.trimOutUs))
+                        .withSpeed(clip)
+                        .setEffects(Effects(audioChain(clip, gainPan), videoEffects))
+                        .build(),
+                )
+                continue
+            }
             mainSequence.addItem(
-                EditedMediaItem.Builder(clippedItem(clip.uri, clip.trimInUs, clip.trimOutUs))
-                    .setEffects(Effects(listOf(gainPan), videoEffects))
+                EditedMediaItem.Builder(clockItem(clip.durationUs))
+                    .setDurationUs(clip.durationUs)
+                    .setFrameRate(preset.fps)
+                    .setEffects(Effects(emptyList(), videoEffects))
                     .build(),
             )
+            if (clip.hasAudio && !clip.muted) {
+                val gap = clip.startUs - blendedCursor
+                if (gap > 1_000) blendedSound.addGap(gap)
+                blendedSound.addItem(
+                    EditedMediaItem.Builder(clippedItem(clip.uri, clip.trimInUs, clip.trimOutUs))
+                        .setRemoveVideo(true)
+                        .withSpeed(clip)
+                        .setEffects(Effects(audioChain(clip, gainPan), emptyList()))
+                        .build(),
+                )
+                blendedCursor = clip.endUs
+                hasBlendedSound = true
+            }
         }
 
         val sequences = mutableListOf(mainSequence.build())
+        if (hasBlendedSound) sequences += blendedSound.build()
         // Audio layers and overlay videos with sound become audio-only sequences (overlay pictures
         // are composited by the GL effect on the main sequence).
         Sound.extraLayers(project).forEach { layer ->
@@ -197,11 +240,14 @@ class ExportEngine(context: Context) {
                 // Cut audio that runs past the end of the program.
                 val keepUs = minOf(clip.durationUs, programUs - clip.startUs)
                 val src = Sound.source(clip) ?: continue
+                val srcEndUs = (src.trimInUs + Speed.sourceSpan(keepUs, src.speed)).coerceAtMost(src.trimOutUs)
                 val gainPan = GainPanAudioProcessor { localUs -> GainPan(Sound.gain(clip, localUs) * gainOfLayer, layer.pan) }
+                val retimed = clip as? Retimed
                 seq.addItem(
-                    EditedMediaItem.Builder(clippedItem(src.uri, src.trimInUs, src.trimInUs + keepUs))
+                    EditedMediaItem.Builder(clippedItem(src.uri, src.trimInUs, srcEndUs))
                         .setRemoveVideo(true)
-                        .setEffects(Effects(listOf(gainPan), emptyList()))
+                        .apply { if (retimed != null) withSpeed(retimed) }
+                        .setEffects(Effects(if (retimed != null) audioChain(retimed, gainPan) else listOf(gainPan), emptyList()))
                         .build(),
                 )
                 cursor = clip.startUs + keepUs
@@ -211,6 +257,44 @@ class ExportEngine(context: Context) {
 
         return Composition.Builder(sequences)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+    }
+
+    /** Plays the item at [clip]'s speed (pitch kept; see [audioChain]). */
+    private fun EditedMediaItem.Builder.withSpeed(clip: Retimed): EditedMediaItem.Builder =
+        if (clip.isRetimed) setSpeed(ConstantSpeed(clip.speed)) else this
+
+    /**
+     * Audio processors after the speed change: a pitch shift by the speed when the clip doesn't
+     * keep its pitch (so it sounds like a tape played faster or slower), then gain and pan.
+     */
+    private fun audioChain(clip: Retimed, gainPan: AudioProcessor): List<AudioProcessor> =
+        if (clip.isRetimed && !clip.keepPitch) {
+            listOf(SonicAudioProcessor().apply { setPitch(clip.speed) }, gainPan)
+        } else {
+            listOf(gainPan)
+        }
+
+    private class ConstantSpeed(private val speed: Float) : SpeedProvider {
+        override fun getSpeed(timeUs: Long): Float = speed
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+    }
+
+    /**
+     * A still black image lasting [durationUs], the frame clock for a blended clip. Its pixels are
+     * never shown: the GL effect draws the blended frames over them.
+     */
+    private fun clockItem(durationUs: Long): MediaItem {
+        val file = File(File(appContext.cacheDir, "export-clock").apply { mkdirs() }, "clock.png")
+        if (!file.exists()) {
+            val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(android.graphics.Color.BLACK)
+            file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        return MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .setImageDurationMs((durationUs + 999) / 1000)
             .build()
     }
 

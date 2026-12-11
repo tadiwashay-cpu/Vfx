@@ -162,6 +162,10 @@ object EffectStack {
     fun shiftedAndClipped(stack: List<Effect>, deltaUs: Long, durationUs: Long): List<Effect> =
         stack.map { e -> e.mapAnimated { it.shiftedAndClipped(deltaUs, durationUs) } }
 
+    /** Stretches every effect animation in time; see [AnimatableProperty.timeScaled]. */
+    fun timeScaled(stack: List<Effect>, factor: Double, durationUs: Long): List<Effect> =
+        stack.map { e -> e.mapAnimated { it.timeScaled(factor, durationUs) } }
+
     fun keyframeTimes(stack: List<Effect>): List<Long> = stack.flatMap { it.keyframeTimes() }
 
     /** Moves an effect [delta] places (negative = earlier), clamped to the stack bounds. */

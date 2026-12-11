@@ -32,6 +32,8 @@ import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Project
+import com.vvfx.core.model.Retimed
+import com.vvfx.core.model.Speed
 import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TimelineEditor
@@ -442,10 +444,10 @@ class TimelineView @JvmOverloads constructor(
                 val thumbBottom = if (layer.expanded) r.top + rowCollapsedH - 2 * clipInsetV else r.bottom
                 drawThumbnails(c, clip, r, r.top, thumbBottom, a)
                 if (layer.expanded && clip.hasAudio) {
-                    drawWaveform(c, clip.uri, clip.trimInUs, r, thumbBottom, r.bottom, edge, a)
+                    drawWaveform(c, clip.uri, clip.trimInUs, clip.speed, r, thumbBottom, r.bottom, edge, a)
                 }
             }
-            is AudioClip -> drawWaveform(c, clip.uri, clip.trimInUs, r, r.top + dp(14f), r.bottom, edge, a)
+            is AudioClip -> drawWaveform(c, clip.uri, clip.trimInUs, clip.speed, r, r.top + dp(14f), r.bottom, edge, a)
             is TextClip, is EffectClip, is NullClip -> Unit
         }
         drawFades(c, clip, r)
@@ -483,7 +485,7 @@ class TimelineView @JvmOverloads constructor(
         while (true) {
             val tl = r.left + i * tileW
             if (tl >= visR) break
-            val sourceUs = (clip.trimInUs + usForPx(i * tileW + tileW / 2)).coerceIn(0, max(0, clip.trimOutUs - 1))
+            val sourceUs = (clip.trimInUs + Speed.sourceSpan(usForPx(i * tileW + tileW / 2), clip.speed)).coerceIn(0, max(0, clip.trimOutUs - 1))
             val bmp = visuals?.thumbnail(clip.uri, sourceUs, thumbH.toInt())
             dst.set(tl, top, tl + tileW, bottom)
             if (bmp != null && !bmp.isRecycled) {
@@ -511,7 +513,7 @@ class TimelineView @JvmOverloads constructor(
         }
     }
 
-    private fun drawWaveform(c: Canvas, uri: String, sourceStartUs: Long, r: RectF, top: Float, bottom: Float, color: Int, alpha: Int) {
+    private fun drawWaveform(c: Canvas, uri: String, sourceStartUs: Long, speed: Float, r: RectF, top: Float, bottom: Float, color: Int, alpha: Int) {
         val v = visuals ?: return
         val peaks = v.waveform(uri) ?: return
         if (peaks.isEmpty()) return
@@ -524,8 +526,8 @@ class TimelineView @JvmOverloads constructor(
         var x = r.left + floor((visL - r.left) / step) * step
         var n = 0
         while (x < visR) {
-            val s0 = sourceStartUs + usForPx(x - r.left)
-            val s1 = s0 + usForPx(step)
+            val s0 = sourceStartUs + Speed.sourceSpan(usForPx(x - r.left), speed)
+            val s1 = s0 + Speed.sourceSpan(usForPx(step), speed)
             val i0 = (s0 * rate / 1_000_000L).toInt()
             val i1 = max(i0 + 1, (s1 * rate / 1_000_000L).toInt())
             var amp = 0f
@@ -584,10 +586,12 @@ class TimelineView @JvmOverloads constructor(
         val right = r.right - pad - if (selected) handleW else 0f
         val avail = right - left
         if (avail < dp(14f)) return
-        val text = when (clip) {
+        val name = when (clip) {
             is TextClip -> "T  " + clip.displayName
             else -> clip.displayName
         }
+        // A retimed clip shows its speed first, so it stays visible on short clips.
+        val text = (clip as? Retimed)?.takeIf { it.isRetimed }?.let { Speed.label(it.speed) + "  " + name } ?: name
         val count = labelPaint.breakText(text, true, avail, null)
         if (count <= 0) return
         val shown = if (count < text.length) text.substring(0, max(1, count - 1)) + "…" else text

@@ -11,11 +11,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -25,8 +27,11 @@ import com.vvfx.core.model.Canvas
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.FrameRecipes
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.PlaySegment
+import com.vvfx.core.model.PlaybackMap
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.Sound
+import com.vvfx.core.model.SoundItem
 import com.vvfx.core.model.fadeGain
 import com.vvfx.feature.audio.GainPan
 import com.vvfx.feature.audio.GainPanAudioProcessor
@@ -52,6 +57,11 @@ import kotlin.math.abs
  * and cuts frame-accurate during playback. Parameter edits while paused are shown by re-seeking to
  * the current position, throttled so slider drags stay smooth.
  *
+ * Clips can play at a changed speed. Each player then counts position in media time, and a
+ * [PlaybackMap] converts to and from timeline time; the player's speed (and pitch, unless the clip
+ * keeps it) is switched at every clip boundary. While playing, frame blending is skipped to keep the
+ * preview light; paused frames and the export are blended.
+ *
  * All methods must be called on the main thread.
  */
 @OptIn(UnstableApi::class)
@@ -63,10 +73,13 @@ class VvfxPlayer(context: Context) {
     // State shared with the GL and audio threads.
     @Volatile private var project: Project? = null
     @Volatile private var livePositionUs = 0L
-    @Volatile private var seekTargetUs = 0L
+    /** Main player position (media time) of the last seek. */
+    @Volatile private var seekTargetMediaUs = 0L
     @Volatile private var seekGeneration = 0
-    @Volatile private var videoAnchorUs = 0L
+    @Volatile private var videoAnchorMediaUs = 0L
     @Volatile private var playing = false
+    @Volatile private var mainMap = PlaybackMap.EMPTY
+    private val mainSpeedMessages = mutableListOf<PlayerMessage>()
 
     private val _positionUs = MutableStateFlow(0L)
     val positionUs: StateFlow<Long> = _positionUs.asStateFlow()
@@ -79,7 +92,7 @@ class VvfxPlayer(context: Context) {
 
     val durationUs: Long get() = project?.durationUs ?: 0L
 
-    private val mainEstimator = AudioTimeEstimator()
+    private val mainEstimator = AudioTimeEstimator({ seekTargetMediaUs }, { mainMap.toMedia(livePositionUs) })
     private val mainPlayer: ExoPlayer
     private val layerPlayers = LinkedHashMap<String, LayerPlayer>()
     private var mainSignature: String? = null
@@ -87,9 +100,13 @@ class VvfxPlayer(context: Context) {
     private var surfaceView: SurfaceView? = null
     private var released = false
 
-    private class LayerPlayer(val player: ExoPlayer, val estimator: AudioTimeEstimator) {
+    private class LayerPlayer(val player: ExoPlayer) {
+        lateinit var estimator: AudioTimeEstimator
         var signature: String? = null
         var lastDriftCheckMs = 0L
+        @Volatile var map: PlaybackMap = PlaybackMap.EMPTY
+        @Volatile var seekTargetMediaUs = 0L
+        val speedMessages = mutableListOf<PlayerMessage>()
     }
 
     init {
@@ -149,6 +166,7 @@ class VvfxPlayer(context: Context) {
             livePositionUs = p.durationUs
             _positionUs.value = p.durationUs
         }
+        mainMap = PlaybackMap.mainLayer(p)
         val sig = mainSignatureOf(p)
         if (sig != mainSignature) {
             mainSignature = sig
@@ -170,8 +188,9 @@ class VvfxPlayer(context: Context) {
         playing = true
         _isPlaying.value = true
         mainPlayer.play()
+        val live = mainMap.toTimeline(mainPlayer.currentPosition * 1000)
         layerPlayers.values.forEach { lp ->
-            lp.player.seekTo(mainPlayer.currentPosition)
+            seekLayer(lp, live)
             lp.player.play()
         }
         Choreographer.getInstance().postFrameCallback(ticker)
@@ -184,9 +203,11 @@ class VvfxPlayer(context: Context) {
         mainPlayer.pause()
         layerPlayers.values.forEach { it.player.pause() }
         Choreographer.getInstance().removeFrameCallback(ticker)
-        val pos = mainPlayer.currentPosition * 1000
+        val pos = mainMap.toTimeline(mainPlayer.currentPosition * 1000).coerceIn(0, maxOf(0, durationUs))
         livePositionUs = pos
         _positionUs.value = pos
+        // Playback shows retimed clips unblended; redraw the paused frame with the full blend.
+        if (project?.let { FrameRecipes.build(it, pos).hasFrameBlend } == true) refreshFrame()
     }
 
     fun togglePlay() = if (playing) pause() else play()
@@ -250,24 +271,64 @@ class VvfxPlayer(context: Context) {
     private fun performSeek() {
         if (released) return
         lastSeekAtMs = SystemClock.uptimeMillis()
-        val ms = livePositionUs / 1000
-        seekTargetUs = ms * 1000
+        val live = livePositionUs
+        val ms = mainMap.toMedia(live) / 1000
+        seekTargetMediaUs = ms * 1000
         seekGeneration++
-        if (mainPlayer.mediaItemCount > 0) mainPlayer.seekTo(ms)
-        layerPlayers.values.forEach { it.player.seekTo(ms) }
+        if (mainPlayer.mediaItemCount > 0) {
+            applySpeed(mainPlayer, mainMap, mainMap.segmentAtTimeline(live))
+            mainPlayer.seekTo(ms)
+        }
+        layerPlayers.values.forEach { seekLayer(it, live) }
+    }
+
+    /** Seeks a sound layer's player to timeline time [timelineUs] and sets the speed there. */
+    private fun seekLayer(lp: LayerPlayer, timelineUs: Long) {
+        val ms = lp.map.toMedia(timelineUs) / 1000
+        lp.seekTargetMediaUs = ms * 1000
+        applySpeed(lp.player, lp.map, lp.map.segmentAtTimeline(timelineUs))
+        lp.player.seekTo(ms)
+    }
+
+    /** Plays [player] at the speed (and pitch) of segment [index] of [map]. */
+    private fun applySpeed(player: ExoPlayer, map: PlaybackMap, index: Int) {
+        val seg = map.segments.getOrNull(index)
+        val params = if (seg == null || seg.speed == 1f) PlaybackParameters.DEFAULT else PlaybackParameters(seg.speed, if (seg.keepPitch) 1f else seg.speed)
+        if (player.playbackParameters != params) player.playbackParameters = params
+    }
+
+    /**
+     * Switches the player's speed as playback crosses each segment start. Messages stay after
+     * delivery so they fire again after seeking back; on a seek the speed is set directly.
+     */
+    private fun scheduleSpeedChanges(player: ExoPlayer, map: PlaybackMap, messages: MutableList<PlayerMessage>) {
+        messages.forEach { it.cancel() }
+        messages.clear()
+        if (map.isIdentity) {
+            applySpeed(player, map, -1)
+            return
+        }
+        map.segments.forEachIndexed { i, seg: PlaySegment ->
+            messages += player.createMessage { _, _ -> if (!released) applySpeed(player, map, i) }
+                .setLooper(Looper.getMainLooper())
+                .setPosition(0, seg.mediaStartUs / 1000)
+                .setDeleteAfterDelivery(false)
+                .send()
+        }
     }
 
     private val ticker = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!playing || released) return
-            val ms = mainPlayer.currentPosition
-            livePositionUs = ms * 1000
-            _positionUs.value = ms * 1000
+            val live = mainMap.toTimeline(mainPlayer.currentPosition * 1000).coerceIn(0, maxOf(0, durationUs))
+            livePositionUs = live
+            _positionUs.value = live
             val now = SystemClock.uptimeMillis()
             layerPlayers.values.forEach { lp ->
                 if (now - lp.lastDriftCheckMs > DRIFT_CHECK_MS && lp.player.isPlaying) {
                     lp.lastDriftCheckMs = now
-                    if (abs(lp.player.currentPosition - ms) > MAX_DRIFT_MS) lp.player.seekTo(ms)
+                    val layerTime = lp.map.toTimeline(lp.player.currentPosition * 1000)
+                    if (abs(layerTime - live) > MAX_DRIFT_MS * 1000) seekLayer(lp, live)
                 }
             }
             Choreographer.getInstance().postFrameCallback(this)
@@ -275,30 +336,31 @@ class VvfxPlayer(context: Context) {
     }
 
     /**
-     * Maps an audio processor's "time since flush" to timeline time. A flush caused by a seek
-     * re-anchors to the seek target; a flush from a format change mid-playback keeps continuity.
-     * Large disagreements with the playback clock are corrected.
+     * Maps an audio processor's "time since flush" to its player's media time ([seekTarget] and
+     * [liveMedia] are in the same units). A flush caused by a seek re-anchors to the seek target; a
+     * flush from a format change mid-playback keeps continuity. Large disagreements with the playback
+     * clock are corrected.
      */
-    private inner class AudioTimeEstimator {
+    private inner class AudioTimeEstimator(private val seekTarget: () -> Long, private val liveMedia: () -> Long) {
         private var lastProcessedUs = -1L
         private var anchorUs = 0L
         private var generation = -1
         @Volatile var forcedAnchorUs: Long = -1L
 
-        fun timelineUs(processedUs: Long): Long {
+        fun mediaUs(processedUs: Long): Long {
             if (lastProcessedUs < 0 || processedUs < lastProcessedUs) {
                 val forced = forcedAnchorUs
                 val gen = seekGeneration
                 anchorUs = when {
                     forced >= 0 -> forced.also { forcedAnchorUs = -1 }
-                    gen != generation -> seekTargetUs
+                    gen != generation -> seekTarget()
                     else -> anchorUs + maxOf(0, lastProcessedUs)
                 }
                 generation = gen
             }
             lastProcessedUs = processedUs
             var est = anchorUs + processedUs
-            val live = livePositionUs
+            val live = liveMedia()
             if (est < live - 50_000 || est > live + 2_000_000) {
                 anchorUs = live - processedUs
                 est = live
@@ -313,21 +375,24 @@ class VvfxPlayer(context: Context) {
 
     private val videoProvider = FrameRecipeProvider { _, sinceFirstFrameUs ->
         val p = project ?: return@FrameRecipeProvider FrameRecipe.EMPTY
-        if (sinceFirstFrameUs == 0L) videoAnchorUs = seekTargetUs
-        var t = videoAnchorUs + sinceFirstFrameUs
+        val map = mainMap
+        if (sinceFirstFrameUs == 0L) videoAnchorMediaUs = seekTargetMediaUs
+        var media = videoAnchorMediaUs + sinceFirstFrameUs
         if (playing) {
-            val live = livePositionUs
-            if (abs(t - live) > 600_000) {
-                videoAnchorUs = live - sinceFirstFrameUs
-                t = live
+            val live = map.toMedia(livePositionUs)
+            if (abs(media - live) > 600_000) {
+                videoAnchorMediaUs = live - sinceFirstFrameUs
+                media = live
             }
         }
-        FrameRecipes.build(p, t.coerceAtLeast(0))
+        val recipe = FrameRecipes.build(p, map.toTimeline(media.coerceAtLeast(0)))
+        // Frame blending decodes extra frames; while playing, show the decoded frame as it is.
+        if (playing) recipe.withoutFrameBlend() else recipe
     }
 
     private fun mainGainPan(processedUs: Long): GainPan {
         val p = project ?: return SILENT
-        val t = mainEstimator.timelineUs(processedUs)
+        val t = mainMap.toTimeline(mainEstimator.mediaUs(processedUs))
         val main = p.mainLayer
         val clip = p.mainClipAt(t) ?: return GainPan(0f, main.pan)
         if (clip.muted) return GainPan(0f, main.pan)
@@ -336,10 +401,10 @@ class VvfxPlayer(context: Context) {
         return GainPan(gain, main.pan)
     }
 
-    private fun layerGainPan(layerId: String, estimator: AudioTimeEstimator, processedUs: Long): GainPan {
+    private fun layerGainPan(lp: LayerPlayer, layerId: String, processedUs: Long): GainPan {
         val p = project ?: return SILENT
         val layer = p.layer(layerId) ?: return SILENT
-        val t = estimator.timelineUs(processedUs)
+        val t = lp.map.toTimeline(lp.estimator.mediaUs(processedUs))
         val clip = layer.clipAt(t)?.takeIf(Sound::isAudible) ?: return GainPan(0f, layer.pan)
         return GainPan(Sound.gain(clip, clip.localTime(t)) * p.layerGain(layer), layer.pan)
     }
@@ -370,7 +435,10 @@ class VvfxPlayer(context: Context) {
 
     private fun mainSignatureOf(p: Project): String = buildString {
         p.mainLayer.clips.sortedBy { it.startUs }.forEach { c ->
-            if (c is MediaClip) append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append(';')
+            if (c is MediaClip) {
+                append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs)
+                append('|').append(c.speed).append('|').append(c.keepPitch).append(';')
+            }
         }
     }
 
@@ -383,12 +451,15 @@ class VvfxPlayer(context: Context) {
             return
         }
         val builder = ConcatenatingMediaSource2.Builder().useDefaultMediaSourceFactory(appContext)
-        clips.forEach { c -> builder.add(clippedItem(c.uri, c.trimInUs, c.trimOutUs), maxOf(1L, c.durationUs / 1000)) }
-        val ms = livePositionUs.coerceIn(0, p.durationUs) / 1000
-        seekTargetUs = ms * 1000
+        clips.forEach { c -> builder.add(clippedItem(c.uri, c.trimInUs, c.trimOutUs), maxOf(1L, (c.trimOutUs - c.trimInUs) / 1000)) }
+        val live = livePositionUs.coerceIn(0, p.durationUs)
+        val ms = mainMap.toMedia(live) / 1000
+        seekTargetMediaUs = ms * 1000
         seekGeneration++
         mainPlayer.setMediaSource(builder.build(), ms)
         mainPlayer.prepare()
+        scheduleSpeedChanges(mainPlayer, mainMap, mainSpeedMessages)
+        applySpeed(mainPlayer, mainMap, mainMap.segmentAtTimeline(live))
         if (playing) mainPlayer.play()
     }
 
@@ -404,26 +475,33 @@ class VvfxPlayer(context: Context) {
             if (existing != null && existing.signature == sig) continue
             val lp = existing ?: createLayerPlayer(layer.id).also { layerPlayers[layer.id] = it }
             lp.signature = sig
+            val playlist = Sound.playlist(layer)
             val builder = ConcatenatingMediaSource2.Builder().useDefaultMediaSourceFactory(appContext)
-            var cursor = 0L
-            Sound.clips(layer).forEach { c ->
-                val src = Sound.source(c) ?: return@forEach
-                val gap = c.startUs - cursor
-                if (gap >= 1_000) builder.add(SilenceMediaSource(gap), maxOf(1L, gap / 1000))
-                builder.add(clippedItem(src.uri, src.trimInUs, src.trimOutUs), maxOf(1L, c.durationUs / 1000))
-                cursor = c.endUs
+            playlist.forEach { item ->
+                when (item) {
+                    is SoundItem.Silence -> builder.add(SilenceMediaSource(item.durationUs), maxOf(1L, item.durationUs / 1000))
+                    is SoundItem.Play -> builder.add(
+                        clippedItem(item.source.uri, item.source.trimInUs, item.source.trimOutUs),
+                        maxOf(1L, (item.source.trimOutUs - item.source.trimInUs) / 1000),
+                    )
+                }
             }
-            val ms = livePositionUs / 1000
+            lp.map = PlaybackMap.sound(playlist)
+            val live = livePositionUs
+            val ms = lp.map.toMedia(live) / 1000
+            lp.seekTargetMediaUs = ms * 1000
             lp.estimator.forcedAnchorUs = ms * 1000
             lp.player.setMediaSource(builder.build(), ms)
             lp.player.prepare()
+            scheduleSpeedChanges(lp.player, lp.map, lp.speedMessages)
+            applySpeed(lp.player, lp.map, lp.map.segmentAtTimeline(live))
             if (playing) lp.player.play()
         }
     }
 
     private fun createLayerPlayer(layerId: String): LayerPlayer {
-        val estimator = AudioTimeEstimator()
-        val player = ExoPlayer.Builder(appContext, renderersFactory { layerGainPan(layerId, estimator, it) })
+        var holder: LayerPlayer? = null
+        val player = ExoPlayer.Builder(appContext, renderersFactory { processed -> holder?.let { layerGainPan(it, layerId, processed) } ?: SILENT })
             .setSeekParameters(SeekParameters.EXACT)
             .build()
         player.playWhenReady = false
@@ -438,7 +516,10 @@ class VvfxPlayer(context: Context) {
                 _error.value = "Audio: " + error.errorCodeName
             }
         })
-        return LayerPlayer(player, estimator)
+        val lp = LayerPlayer(player)
+        lp.estimator = AudioTimeEstimator({ lp.seekTargetMediaUs }, { lp.map.toMedia(livePositionUs) })
+        holder = lp
+        return lp
     }
 
     // endregion

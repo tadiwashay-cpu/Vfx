@@ -16,6 +16,7 @@ import com.vvfx.core.model.ColorGrade
 import com.vvfx.core.model.ColorMath
 import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectType
+import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.OverlayDraw
 import com.vvfx.core.model.TextDraw
@@ -33,6 +34,8 @@ import kotlin.math.pow
  *
  * Overlay frames come from [VideoFrameDecoder]s owned here, one per overlay clip, decoded to the
  * exact source time of each output frame. Decoders that go unused for a while are released.
+ * Retimed clips with frame blending (the main clip included) are decoded here too: [FrameBlender]
+ * keeps the two source frames around the output time and the plan mixes or warps them.
  *
  * Intermediate results live in a small pool of frame-sized textures that are recycled as soon as
  * no later pass reads them, so a long effect stack needs at most three or four extra textures.
@@ -51,9 +54,14 @@ internal class FxRenderer(
         INVERT(FxShaders.INVERT), MONO(FxShaders.MONO), BRIGHT(FxShaders.BRIGHT_PASS),
         GLOW_COMBINE(FxShaders.GLOW_COMBINE), OVERLAY(FxShaders.OVERLAY),
         PLACE_OES(FxShaders.PLACE_OES), BLEND(FxShaders.BLEND), FLATTEN(FxShaders.FLATTEN),
+        FRAME_MIX(FxShaders.FRAME_MIX), FRAME_WARP(FxShaders.FRAME_WARP),
     }
 
-    /** One pass: reads [inputs] (register indices; none for overlay placement), writes register [output]. */
+    /**
+     * One pass: reads [inputs], writes register [output]. Register 0 is the incoming frame, positive
+     * registers are earlier passes' results and negative ones are textures held elsewhere
+     * ([externals]), such as blended source frames. Overlay placement reads none.
+     */
     private class Step(val kind: Kind, val inputs: IntArray, val output: Int, val setup: (FxProgram, IntArray) -> Unit)
 
     private val appContext = context.applicationContext
@@ -63,7 +71,10 @@ internal class FxRenderer(
     private val targets = RenderTargetPool(useHdr)
     private val lutTextures = HashMap<String, Pair<Int, Int>>() // ref -> (texId, size)
     private var overlay: OverlayTexture? = null
-    private val decoders = HashMap<String, VideoFrameDecoder>() // overlay clip id -> decoder
+    private val decoders = HashMap<String, VideoFrameDecoder>() // clip id -> decoder
+    private val blender = FrameBlender(useHdr)
+    /** Texture ids for this frame's negative registers: register -1 is index 0. */
+    private val externals = ArrayList<Int>()
     private val failedSources = HashSet<String>()
     private var frameCounter = 0L
     private var dummyTexture = 0
@@ -112,6 +123,7 @@ internal class FxRenderer(
             overlay = null
             decoders.values.forEach { it.release() }
             decoders.clear()
+            blender.release()
             if (dummyTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(dummyTexture), 0)
             dummyTexture = 0
         } catch (e: Exception) {
@@ -123,6 +135,7 @@ internal class FxRenderer(
 
     private fun plan(recipe: FrameRecipe): List<Step> {
         val steps = mutableListOf<Step>()
+        externals.clear()
         var next = 1
         fun reg() = next++
         val scale = min(width, height) / 1080f
@@ -133,9 +146,13 @@ internal class FxRenderer(
         val (contentHalfW, contentHalfH) = fitHalf(recipe.sourceWidth, recipe.sourceHeight)
         val mainInverse = inverseRows(recipe.transform, recipe.motionSamples)
         val mainOpacity = recipe.transform.opacity * recipe.fade
+        // A retimed main clip with frame blending replaces the incoming frame with its blend.
+        val mainInput = recipe.mainBlend?.let {
+            blendedFrame(steps, it.clipId, it.uri, it.sourceUs, it.mode, recipe.sourceWidth, recipe.sourceHeight, ::reg)
+        } ?: 0
         var cur = reg()
         val flattenNow = recipe.effects.isEmpty()
-        steps += gradeStep(0, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow)
+        steps += gradeStep(mainInput, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow)
         if (!flattenNow) {
             cur = appendEffects(steps, recipe.effects, cur, scale, time, ::reg)
             val flat = reg()
@@ -146,19 +163,31 @@ internal class FxRenderer(
         // 3. Overlay videos, bottom first: placed and graded on a transparent layer, then that
         // layer's own effects, then blended onto what is below.
         for (o in recipe.overlays) {
-            val decoder = overlayFrame(o) ?: continue
-            val texId = decoder.textureId
-            val st = decoder.transform.copyOf()
             val (fitHalfW, fitHalfH) = fitHalf(o.width, o.height)
             val t = o.transform
             val inverse = inverseRows(t, o.motionSamples)
-            val layer = reg()
-            steps += Step(Kind.PLACE_OES, IntArray(0), layer) { p, _ ->
-                p.bindExternalTexture("uTex", 0, texId)
-                p.setMat4("uSt", st)
-                p.set2f("uFitHalf", fitHalfW, fitHalfH)
-                p.set1f("uScale", t.scale)
-                setGrade(p, o.grade, inverse, 1f, fallbackTexture())
+            val blended = if (o.frameBlend != FrameBlend.OFF) {
+                blendedFrame(steps, o.clipId, o.uri, o.sourceUs, o.frameBlend, o.width, o.height, ::reg)
+            } else {
+                null
+            }
+            val layer = if (blended != null) {
+                // The blend is letterboxed in the canvas like a main-clip frame, so the grade pass
+                // places it, on a transparent layer.
+                reg().also { steps += gradeStep(blended, it, o.grade, inverse, 1f, fitHalfW, fitHalfH, t.scale, flatten = false) }
+            } else {
+                val decoder = overlayFrame(o) ?: continue
+                val texId = decoder.textureId
+                val st = decoder.transform.copyOf()
+                reg().also { out ->
+                    steps += Step(Kind.PLACE_OES, IntArray(0), out) { p, _ ->
+                        p.bindExternalTexture("uTex", 0, texId)
+                        p.setMat4("uSt", st)
+                        p.set2f("uFitHalf", fitHalfW, fitHalfH)
+                        p.set1f("uScale", t.scale)
+                        setGrade(p, o.grade, inverse, 1f, fallbackTexture())
+                    }
+                }
             }
             val layerOut = appendEffects(steps, o.effects, layer, scale, time, ::reg)
             val out = reg()
@@ -189,6 +218,58 @@ internal class FxRenderer(
             steps += Step(Kind.OVERLAY, intArrayOf(cur), out) { p, _ -> p.bindTexture("uOverlay", 1, tex) }
         }
         return steps
+    }
+
+    /**
+     * Clip [clipId]'s picture at [sourceUs] blended from the source frames either side, letterboxed
+     * in the canvas like a main-clip frame: a register for the plan, or null if the file can't be
+     * decoded (the caller then falls back to the unblended frame).
+     */
+    private fun blendedFrame(
+        steps: MutableList<Step>,
+        clipId: String,
+        uri: String,
+        sourceUs: Long,
+        mode: FrameBlend,
+        srcW: Int,
+        srcH: Int,
+        reg: () -> Int,
+    ): Int? {
+        val decoder = decoderFor(clipId, uri) ?: return null
+        val (fitHalfW, fitHalfH) = fitHalf(srcW, srcH)
+        val pair = try {
+            blender.pair(clipId, decoder, sourceUs, mode == FrameBlend.PIXEL_MOTION, width, height, fitHalfW, fitHalfH, frameCounter)
+        } catch (e: Exception) {
+            Log.w(TAG, "Frame blend decode failed for $uri", e)
+            dropDecoder(clipId)
+            null
+        } ?: return null
+        val a = external(pair.texA)
+        if (pair.weight <= 0f) return a
+        val b = external(pair.texB)
+        val out = reg()
+        val weight = pair.weight
+        val flow = pair.flow
+        steps += if (flow == null) {
+            Step(Kind.FRAME_MIX, intArrayOf(a, b), out) { p, inputs ->
+                p.bindTexture("uTexB", 1, inputs[1])
+                p.set1f("uWeight", weight)
+            }
+        } else {
+            Step(Kind.FRAME_WARP, intArrayOf(a, b, external(flow.textureId)), out) { p, inputs ->
+                p.bindTexture("uTexB", 1, inputs[1])
+                p.bindTexture("uFlow", 2, inputs[2])
+                p.set1f("uWeight", weight)
+                p.set2f("uFlowScale", 1f / flow.width, 1f / flow.height)
+            }
+        }
+        return out
+    }
+
+    /** Registers [textureId] for this frame's plan and returns its (negative) register. */
+    private fun external(textureId: Int): Int {
+        externals += textureId
+        return -externals.size
     }
 
     private fun gradeStep(
@@ -352,7 +433,11 @@ internal class FxRenderer(
             val isFinal = i == steps.lastIndex
             val inputTex = IntArray(step.inputs.size) { k ->
                 val r = step.inputs[k]
-                if (r == 0) inputTexId else registers.getValue(r).textureId
+                when {
+                    r == 0 -> inputTexId
+                    r < 0 -> externals[-r - 1]
+                    else -> registers.getValue(r).textureId
+                }
             }
             if (isFinal) {
                 runStep(step, inputTex, finalPass = true)
@@ -362,7 +447,7 @@ internal class FxRenderer(
                 runStep(step, inputTex, finalPass = false)
                 registers[step.output] = target
             }
-            step.inputs.forEach { r -> if (r != 0 && lastUse[r] == i) registers.remove(r)?.let(targets::recycle) }
+            step.inputs.forEach { r -> if (r > 0 && lastUse[r] == i) registers.remove(r)?.let(targets::recycle) }
         }
         registers.values.forEach(targets::recycle)
     }
@@ -402,42 +487,51 @@ internal class FxRenderer(
      * main video.
      */
     private fun overlayFrame(o: OverlayDraw): VideoFrameDecoder? {
-        val key = o.clipId
+        val decoder = decoderFor(o.clipId, o.uri) ?: return null
+        val ok = try {
+            decoder.frameAt(o.sourceUs)
+        } catch (e: Exception) {
+            Log.w(TAG, "Overlay decode failed for ${o.uri}", e)
+            dropDecoder(o.clipId)
+            false
+        }
+        return decoder.takeIf { ok }
+    }
+
+    private fun dropDecoder(key: String) {
+        decoders.remove(key)?.release()
+    }
+
+    /** The open decoder for clip [key], opening one if needed; null if [uri] can't be decoded now. */
+    private fun decoderFor(key: String, uri: String): VideoFrameDecoder? {
         var decoder = decoders[key]
-        if (decoder != null && decoder.uri != o.uri) {
+        if (decoder != null && decoder.uri != uri) {
             decoder.release()
             decoders.remove(key)
             decoder = null
         }
         if (decoder == null) {
-            if (key + o.uri in failedSources) return null
+            if (key + uri in failedSources) return null
             if (decoders.size >= MAX_DECODERS) {
                 val idle = decoders.entries.filter { it.value.lastUsed < frameCounter }.minByOrNull { it.value.lastUsed } ?: return null
                 idle.value.release()
                 decoders.remove(idle.key)
             }
             decoder = try {
-                VideoFrameDecoder(appContext, o.uri)
+                VideoFrameDecoder(appContext, uri)
             } catch (e: Exception) {
-                Log.w(TAG, "Can't open overlay ${o.uri}", e)
-                failedSources += key + o.uri
+                Log.w(TAG, "Can't open video $uri", e)
+                failedSources += key + uri
                 return null
             }
             decoders[key] = decoder
         }
         decoder.lastUsed = frameCounter
-        val ok = try {
-            decoder.frameAt(o.sourceUs)
-        } catch (e: Exception) {
-            Log.w(TAG, "Overlay decode failed for ${o.uri}", e)
-            decoder.release()
-            decoders.remove(key)
-            false
-        }
-        return decoder.takeIf { ok }
+        return decoder
     }
 
     private fun evictIdleDecoders() {
+        blender.evictIdle(frameCounter, IDLE_FRAMES)
         if (decoders.isEmpty()) return
         val stale = decoders.entries.filter { frameCounter - it.value.lastUsed > IDLE_FRAMES }
         stale.forEach { (k, d) ->

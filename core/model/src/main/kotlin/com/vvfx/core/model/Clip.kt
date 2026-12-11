@@ -33,9 +33,9 @@ data class MediaClip(
     val uri: String,
     val name: String,
     override val startUs: Long,
-    val sourceDurationUs: Long,
-    val trimInUs: Long = 0,
-    val trimOutUs: Long = sourceDurationUs,
+    override val sourceDurationUs: Long,
+    override val trimInUs: Long = 0,
+    override val trimOutUs: Long = sourceDurationUs,
     val width: Int = 0,
     val height: Int = 0,
     val hasAudio: Boolean = true,
@@ -50,13 +50,15 @@ data class MediaClip(
     val parentId: String? = null,
     /** How an overlay combines with what is under it. Ignored on the main layer. */
     val blendMode: BlendMode = BlendMode.NORMAL,
-) : Clip {
-    override val durationUs: Long get() = trimOutUs - trimInUs
+    override val speed: Float = 1f,
+    override val keepPitch: Boolean = true,
+) : Clip, Retimed {
+    override val durationUs: Long get() = Speed.timelineSpan(trimOutUs - trimInUs, speed)
     override val displayName: String get() = name
     override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
 
     /** Source media time shown at [timelineUs]. */
-    fun sourceTime(timelineUs: Long): Long = trimInUs + localTime(timelineUs)
+    fun sourceTime(timelineUs: Long): Long = (trimInUs + Speed.sourceSpan(localTime(timelineUs), speed)).coerceAtMost(trimOutUs)
 }
 
 /** Music, voice-over or sound effects on an audio layer. */
@@ -67,14 +69,16 @@ data class AudioClip(
     val uri: String,
     val name: String,
     override val startUs: Long,
-    val sourceDurationUs: Long,
-    val trimInUs: Long = 0,
-    val trimOutUs: Long = sourceDurationUs,
+    override val sourceDurationUs: Long,
+    override val trimInUs: Long = 0,
+    override val trimOutUs: Long = sourceDurationUs,
     val volume: Float = 1f,
     val fadeInUs: Long = 0,
     val fadeOutUs: Long = 0,
-) : Clip {
-    override val durationUs: Long get() = trimOutUs - trimInUs
+    override val speed: Float = 1f,
+    override val keepPitch: Boolean = true,
+) : Clip, Retimed {
+    override val durationUs: Long get() = Speed.timelineSpan(trimOutUs - trimInUs, speed)
     override val displayName: String get() = name
     override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
 }

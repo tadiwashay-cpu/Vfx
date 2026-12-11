@@ -400,11 +400,165 @@ void main() {
 """
 
     /** Every fragment shader, for offline validation. */
+    // region Frame blending -------------------------------------------------------------------------
+    //
+    // A retimed clip's output time falls between two source frames, A (at or before) and B (after).
+    // Both are first drawn letterboxed into canvas-sized textures by FIT_OES, exactly where the main
+    // clip's Presentation puts its frames, so the grade pass reads them like a normal input.
+    // Frame mix cross-fades A and B. Pixel motion estimates how each block moved from A to B
+    // (block matching on 1/16 then 1/8 size luma, coarse to fine) and moves both frames along that
+    // motion to the in-between time before mixing.
+
+    /** Draws a decoder frame letterboxed into the canvas, edges extended (only the content is ever read). */
+    const val FIT_OES = """#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 vUv;
+uniform samplerExternalOES uTex;
+uniform mat4 uSt;
+uniform vec2 uSize;
+uniform vec2 uFitHalf;
+void main() {
+  vec2 uv = (vUv - 0.5) * uSize / (2.0 * uFitHalf) + 0.5;
+  vec2 st = (uSt * vec4(clamp(uv, 0.0, 1.0), 0.0, 1.0)).xy;
+  gl_FragColor = vec4(texture2D(uTex, st).rgb, 1.0);
+}
+"""
+
+    /** Frame mix: cross-fade from A (`uTex`) to B by `uWeight`. */
+    const val FRAME_MIX = HEADER + """
+uniform sampler2D uTexB;
+uniform float uWeight;
+void main() {
+  gl_FragColor = mix(texture2D(uTex, vUv), texture2D(uTexB, vUv), uWeight);
+}
+"""
+
+    /**
+     * Luma of A and B averaged over 8x8 canvas pixels, into R and G. The 16 bilinear taps sit on
+     * texel corners, so each averages a 2x2 group and together they cover the whole block.
+     */
+    const val LUMA_DOWN = HEADER + """
+uniform sampler2D uTexB;
+uniform vec2 uTexel;
+void main() {
+  vec3 w = vec3(0.299, 0.587, 0.114);
+  float a = 0.0;
+  float b = 0.0;
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      vec2 uv = vUv + (vec2(float(x), float(y)) * 2.0 - 3.0) * uTexel;
+      a += dot(texture2D(uTex, uv).rgb, w);
+      b += dot(texture2D(uTexB, uv).rgb, w);
+    }
+  }
+  gl_FragColor = vec4(a / 16.0, b / 16.0, 0.0, 1.0);
+}
+"""
+
+    /** Motion is stored as 0.5 + flow / (2 * range), flow in 1/8-size pixels. */
+    private const val FLOW_RANGE = "16.0"
+
+    /**
+     * Block matching on the luma pair (A in R, B in G) at one pyramid level: tries every
+     * displacement within the radius around the starting guess (the coarser level's result, or
+     * none) and keeps the one whose 3x3 patches agree best. The search is symmetric (A moved back
+     * by half, B forward by half) so the result describes motion through the pixel at the
+     * in-between time, which is where the warp uses it. Small motions win ties.
+     */
+    private fun flowSource(radius: Int): String = HEADER + """
+uniform vec2 uTexel;
+uniform sampler2D uInit;
+uniform float uUseInit;
+uniform float uLevelScale;
+const float RANGE = $FLOW_RANGE;
+float cost(vec2 d) {
+  float s = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 o = vec2(float(x), float(y));
+      float a = texture2D(uTex, vUv + (o - 0.5 * d) * uTexel).r;
+      float b = texture2D(uTex, vUv + (o + 0.5 * d) * uTexel).g;
+      s += abs(a - b);
+    }
+  }
+  return s;
+}
+void main() {
+  vec2 base = vec2(0.0);
+  if (uUseInit > 0.5) {
+    base = floor((texture2D(uInit, vUv).rg - 0.5) * (2.0 * RANGE) / uLevelScale + 0.5);
+  }
+  vec2 best = base;
+  float bestCost = 1.0e9;
+  for (int y = -$radius; y <= $radius; y++) {
+    for (int x = -$radius; x <= $radius; x++) {
+      vec2 d = base + vec2(float(x), float(y));
+      float c = cost(d) + 0.01 * length(d);
+      if (c < bestCost) {
+        bestCost = c;
+        best = d;
+      }
+    }
+  }
+  gl_FragColor = vec4(clamp(best * uLevelScale / (2.0 * RANGE) + 0.5, 0.0, 1.0), 0.0, 1.0);
+}
+"""
+
+    /** Coarse search on 1/16-size luma: +-4 pixels there is +-64 canvas pixels at 1080p. */
+    val FLOW_COARSE = flowSource(4)
+
+    /** Refinement on 1/8-size luma around the coarse result. */
+    val FLOW_FINE = flowSource(2)
+
+    /** Light 3x3 smoothing of the motion field so the warp has no block edges. */
+    const val FLOW_SMOOTH = HEADER + """
+uniform vec2 uTexel;
+void main() {
+  vec2 acc = vec2(0.0);
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float w = (2.0 - abs(float(x))) * (2.0 - abs(float(y)));
+      acc += texture2D(uTex, vUv + vec2(float(x), float(y)) * uTexel).rg * w;
+    }
+  }
+  gl_FragColor = vec4(acc / 16.0, 0.0, 1.0);
+}
+"""
+
+    /**
+     * Pixel motion: A is moved forward and B back along the motion to the in-between time, then
+     * mixed. Where the two moved frames still disagree (something appears, disappears or the motion
+     * guess is wrong) it falls back to the plain cross-fade, which ghosts instead of tearing.
+     */
+    const val FRAME_WARP = HEADER + """
+uniform sampler2D uTexB;
+uniform sampler2D uFlow;
+uniform float uWeight;
+uniform vec2 uFlowScale;
+const float RANGE = $FLOW_RANGE;
+void main() {
+  vec2 f = (texture2D(uFlow, vUv).rg - 0.5) * (2.0 * RANGE) * uFlowScale;
+  vec3 a = texture2D(uTex, vUv - uWeight * f).rgb;
+  vec3 b = texture2D(uTexB, vUv + (1.0 - uWeight) * f).rgb;
+  vec3 plain = mix(texture2D(uTex, vUv).rgb, texture2D(uTexB, vUv).rgb, uWeight);
+  float miss = smoothstep(0.06, 0.2, length(a - b));
+  gl_FragColor = vec4(mix(mix(a, b, uWeight), plain, miss), 1.0);
+}
+"""
+
+    // endregion
+
     val all: Map<String, String>
         get() = mapOf(
             "copy" to COPY, "grade" to GRADE, "blur" to BLUR, "sharpen" to SHARPEN, "vignette" to VIGNETTE,
             "grain" to GRAIN, "chromatic" to CHROMATIC, "pixelate" to PIXELATE, "glitch" to GLITCH,
             "mirror" to MIRROR, "invert" to INVERT, "mono" to MONO, "bright" to BRIGHT_PASS,
             "glow_combine" to GLOW_COMBINE, "overlay" to OVERLAY, "place_oes" to PLACE_OES, "blend" to BLEND, "flatten" to FLATTEN,
+            "fit_oes" to FIT_OES, "frame_mix" to FRAME_MIX, "luma_down" to LUMA_DOWN, "flow_coarse" to FLOW_COARSE,
+            "flow_fine" to FLOW_FINE, "flow_smooth" to FLOW_SMOOTH, "frame_warp" to FRAME_WARP,
         )
 }

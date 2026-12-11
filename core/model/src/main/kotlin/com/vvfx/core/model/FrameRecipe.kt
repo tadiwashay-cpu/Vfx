@@ -9,6 +9,18 @@ data class TextDraw(
     val motionSamples: List<TransformValues> = emptyList(),
 )
 
+/**
+ * A clip whose frame the renderer builds itself from two neighbouring source frames, because it
+ * plays at a changed speed on a layer with frame blending on.
+ */
+data class BlendSource(
+    val clipId: String,
+    val uri: String,
+    /** Source media time to show; usually between two frames. */
+    val sourceUs: Long,
+    val mode: FrameBlend,
+)
+
 /** A video on an overlay layer, resolved for one frame. Drawn over the main video in layer order. */
 data class OverlayDraw(
     val clipId: String,
@@ -26,6 +38,8 @@ data class OverlayDraw(
     val effects: List<Effect>,
     /** World transforms across the shutter when the layer has motion blur and the clip moves; else empty. */
     val motionSamples: List<TransformValues> = emptyList(),
+    /** Frame blending between the two source frames around [sourceUs]; OFF at 100% speed. */
+    val frameBlend: FrameBlend = FrameBlend.OFF,
 )
 
 /** Effects from an adjustment clip active at this frame. */
@@ -57,7 +71,20 @@ data class FrameRecipe(
     val adjustments: List<AdjustmentDraw> = emptyList(),
     val texts: List<TextDraw> = emptyList(),
     val canvas: Canvas = Canvas.PORTRAIT_9_16,
+    /** Set when the main clip's frame is blended by the renderer instead of taken from the decoded video. */
+    val mainBlend: BlendSource? = null,
 ) {
+    /** Whether any clip in this frame is blended from neighbouring source frames. */
+    val hasFrameBlend: Boolean get() = mainBlend != null || overlays.any { it.frameBlend != FrameBlend.OFF }
+
+    /** The same frame without frame blending: what the preview shows while playing, to stay light. */
+    fun withoutFrameBlend(): FrameRecipe =
+        if (!hasFrameBlend) {
+            this
+        } else {
+            copy(mainBlend = null, overlays = overlays.map { if (it.frameBlend == FrameBlend.OFF) it else it.copy(frameBlend = FrameBlend.OFF) })
+        }
+
     /** Changes when the set or order of GPU passes changes (not when only values change). */
     val structureKey: String
         get() = buildString {
@@ -97,7 +124,7 @@ object FrameRecipes {
                 OverlayDraw(
                     clipId = c.id,
                     uri = c.uri,
-                    sourceUs = c.trimInUs + cl,
+                    sourceUs = c.sourceTime(timelineUs),
                     width = c.width,
                     height = c.height,
                     transform = Parenting.world(project, c, timelineUs),
@@ -106,6 +133,7 @@ object FrameRecipes {
                     grade = c.grade,
                     effects = EffectStack.resolve(c.effects, cl),
                     motionSamples = if (l.motionBlur) MotionBlur.transformSamples(project, c, timelineUs) else emptyList(),
+                    frameBlend = if (c.isRetimed) l.frameBlend else FrameBlend.OFF,
                 )
             }
             .filter { it.transform.opacity * it.fade > 0f && it.transform.scale > 0f }
@@ -139,6 +167,9 @@ object FrameRecipes {
             adjustments = adjustments,
             texts = texts,
             canvas = project.canvas,
+            mainBlend = clip?.takeIf { it.isRetimed && project.mainLayer.frameBlend != FrameBlend.OFF }?.let {
+                BlendSource(it.id, it.uri, it.sourceTime(it.startUs + local), project.mainLayer.frameBlend)
+            },
         )
     }
 }

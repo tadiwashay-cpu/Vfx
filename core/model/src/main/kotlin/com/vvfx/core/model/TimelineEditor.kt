@@ -195,13 +195,15 @@ object TimelineEditor {
         val neighbours = layer.clips.filter { it.id != clipId }
         val trimmed: Clip = when (clip) {
             is MediaClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = layer.isMain).let { (inUs, outUs, start) ->
-                val deltaIn = inUs - clip.trimInUs
+                // Keyframes live in timeline time: shift them by the trim converted at the clip's speed.
+                val deltaIn = Speed.timelineSpan(inUs - clip.trimInUs, clip.speed)
+                val newDuration = Speed.timelineSpan(outUs - inUs, clip.speed)
                 clip.copy(
                     trimInUs = inUs,
                     trimOutUs = outUs,
                     startUs = start,
-                    transform = clip.transform.map { it.shiftedAndClipped(-deltaIn, outUs - inUs) },
-                    effects = EffectStack.shiftedAndClipped(clip.effects, -deltaIn, outUs - inUs),
+                    transform = clip.transform.map { it.shiftedAndClipped(-deltaIn, newDuration) },
+                    effects = EffectStack.shiftedAndClipped(clip.effects, -deltaIn, newDuration),
                 )
             }
             is AudioClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = false).let { (inUs, outUs, start) ->
@@ -235,18 +237,21 @@ object TimelineEditor {
 
     private data class SourceTrim(val inUs: Long, val outUs: Long, val startUs: Long)
 
+    /** Trims in source time: timeline moves of the edge are converted at the clip's speed. */
     private fun trimSource(clip: Clip, edge: TrimEdge, edgeUs: Long, sourceDur: Long, ripple: Boolean): SourceTrim {
         val inUs = when (clip) { is MediaClip -> clip.trimInUs; is AudioClip -> clip.trimInUs; else -> 0 }
         val outUs = when (clip) { is MediaClip -> clip.trimOutUs; is AudioClip -> clip.trimOutUs; else -> clip.durationUs }
+        val speed = (clip as? Retimed)?.speed ?: 1f
+        val minSource = Speed.sourceSpan(MIN_CLIP_US, speed).coerceAtLeast(1)
         return when (edge) {
             TrimEdge.START -> {
-                val delta = edgeUs - clip.startUs
-                val newIn = (inUs + delta).coerceIn(0, outUs - MIN_CLIP_US)
-                val start = if (ripple) clip.startUs else (clip.startUs + (newIn - inUs)).coerceAtLeast(0)
+                val delta = Speed.sourceSpan(edgeUs - clip.startUs, speed)
+                val newIn = (inUs + delta).coerceIn(0, maxOf(0, outUs - minSource))
+                val start = if (ripple) clip.startUs else (clip.startUs + Speed.timelineSpan(newIn - inUs, speed)).coerceAtLeast(0)
                 SourceTrim(newIn, outUs, start)
             }
             TrimEdge.END -> {
-                val newOut = (outUs + (edgeUs - clip.endUs)).coerceIn(inUs + MIN_CLIP_US, sourceDur)
+                val newOut = (outUs + Speed.sourceSpan(edgeUs - clip.endUs, speed)).coerceIn(minOf(inUs + minSource, sourceDur), sourceDur)
                 SourceTrim(inUs, newOut, clip.startUs)
             }
         }
@@ -258,6 +263,65 @@ object TimelineEditor {
             start to clip.endUs - start
         }
         TrimEdge.END -> clip.startUs to (edgeUs - clip.startUs).coerceAtLeast(MIN_CLIP_US)
+    }
+
+    // endregion
+
+    // region Speed ----------------------------------------------------------------------------------
+
+    /**
+     * Plays a video or audio clip at [speed] (clamped to [Speed.MIN]..[Speed.MAX]). Its timeline
+     * length changes and its keyframes stretch with it, so animation stays on the same source frames.
+     * The main layer closes up; on other layers, clips after it move later if it would now overlap them.
+     */
+    fun setSpeed(project: Project, clipId: String, speed: Float): Project {
+        val layer = project.layerOf(clipId) ?: return project
+        if (layer.locked) return project
+        val clip = layer.clips.first { it.id == clipId }
+        val s = Speed.clamp(speed)
+        val updated: Clip = when (clip) {
+            is MediaClip -> {
+                if (clip.speed == s) return project
+                val factor = clip.speed.toDouble() / s
+                val c = clip.copy(speed = s)
+                val dur = c.durationUs
+                c.copy(
+                    transform = clip.transform.map { it.timeScaled(factor, dur) },
+                    effects = EffectStack.timeScaled(clip.effects, factor, dur),
+                    fadeInUs = clip.fadeInUs.coerceAtMost(dur),
+                    fadeOutUs = clip.fadeOutUs.coerceAtMost(dur),
+                )
+            }
+            is AudioClip -> {
+                if (clip.speed == s) return project
+                val c = clip.copy(speed = s)
+                c.copy(fadeInUs = clip.fadeInUs.coerceAtMost(c.durationUs), fadeOutUs = clip.fadeOutUs.coerceAtMost(c.durationUs))
+            }
+            else -> return project
+        }
+        if (layer.isMain) return updateClip(project, clipId) { updated }
+        val nextStart = layer.clips.filter { it.id != clipId && it.startUs >= clip.endUs }.minOfOrNull { it.startUs }
+        val push = if (nextStart != null && updated.endUs > nextStart) updated.endUs - nextStart else 0L
+        return updateLayer(project, layer.id) { l ->
+            l.copy(
+                clips = l.clips.map { c ->
+                    when {
+                        c.id == clipId -> updated
+                        push > 0 && c.startUs >= clip.endUs -> c.withStart(c.startUs + push)
+                        else -> c
+                    }
+                },
+            )
+        }
+    }
+
+    /** Keeps the sound's pitch at a changed speed, or lets it follow the speed like tape. */
+    fun setKeepPitch(project: Project, clipId: String, keep: Boolean): Project = updateClip(project, clipId) { c ->
+        when (c) {
+            is MediaClip -> c.copy(keepPitch = keep)
+            is AudioClip -> c.copy(keepPitch = keep)
+            else -> c
+        }
     }
 
     // endregion
@@ -278,20 +342,20 @@ object TimelineEditor {
         val rightId = newId()
         val (left, right) = when (clip) {
             is MediaClip -> clip.copy(
-                trimOutUs = clip.trimInUs + offset,
+                trimOutUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed),
                 fadeOutUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(0, offset) },
                 effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset),
             ) to clip.copy(
                 id = rightId,
                 startUs = atUs,
-                trimInUs = clip.trimInUs + offset,
+                trimInUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed),
                 fadeInUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) },
                 effects = EffectStack.withFreshIds(EffectStack.shiftedAndClipped(clip.effects, -offset, clip.durationUs - offset), newId),
             )
-            is AudioClip -> clip.copy(trimOutUs = clip.trimInUs + offset, fadeOutUs = 0) to
-                clip.copy(id = rightId, startUs = atUs, trimInUs = clip.trimInUs + offset, fadeInUs = 0)
+            is AudioClip -> clip.copy(trimOutUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed), fadeOutUs = 0) to
+                clip.copy(id = rightId, startUs = atUs, trimInUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed), fadeInUs = 0)
             is TextClip -> clip.copy(durationUs = offset, transform = clip.transform.map { it.shiftedAndClipped(0, offset) }) to
                 clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) })
             is EffectClip -> clip.copy(durationUs = offset, effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset)) to
@@ -366,6 +430,8 @@ object TimelineEditor {
             volume = if (clip.muted) 1f else clip.volume,
             fadeInUs = clip.fadeInUs,
             fadeOutUs = clip.fadeOutUs,
+            speed = clip.speed,
+            keepPitch = clip.keepPitch,
         )
         val muted = updateClip(project, clipId) { (it as MediaClip).copy(muted = true) }
         return addClip(muted, LayerType.AUDIO, audio, newId) to audio.id

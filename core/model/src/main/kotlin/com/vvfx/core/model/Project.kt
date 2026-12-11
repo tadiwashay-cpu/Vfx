@@ -131,11 +131,11 @@ data class Project(
 
     /** Signature of everything that affects which media the player must load. */
     fun mediaSignature(): String = buildString {
-        mainLayer.clips.forEach { c -> if (c is MediaClip) append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append(';') }
+        mainLayer.clips.forEach { c -> if (c is MediaClip) append(c.uri).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append('|').append(c.speed).append(';') }
         layers.filter { it.type == LayerType.AUDIO }.forEach { l ->
             append('#').append(l.id)
             l.clips.sortedBy { it.startUs }.forEach { c ->
-                if (c is AudioClip) append(c.uri).append('|').append(c.startUs).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append(';')
+                if (c is AudioClip) append(c.uri).append('|').append(c.startUs).append('|').append(c.trimInUs).append('|').append(c.trimOutUs).append('|').append(c.speed).append(';')
             }
         }
     }

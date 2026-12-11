@@ -1,7 +1,7 @@
 package com.vvfx.core.model
 
-/** The part of a file a clip plays, for the audio players and the exporter. */
-data class SoundSource(val uri: String, val trimInUs: Long, val trimOutUs: Long)
+/** The part of a file a clip plays, and how fast, for the audio players and the exporter. */
+data class SoundSource(val uri: String, val trimInUs: Long, val trimOutUs: Long, val speed: Float = 1f, val keepPitch: Boolean = true)
 
 /**
  * Sound outside the main layer: audio clips, and overlay videos that carry sound. The main layer's
@@ -19,8 +19,8 @@ object Sound {
     fun clips(layer: Layer): List<Clip> = layer.clips.filter(::isAudible).sortedBy { it.startUs }
 
     fun source(clip: Clip): SoundSource? = when (clip) {
-        is AudioClip -> SoundSource(clip.uri, clip.trimInUs, clip.trimOutUs)
-        is MediaClip -> if (clip.hasAudio) SoundSource(clip.uri, clip.trimInUs, clip.trimOutUs) else null
+        is AudioClip -> SoundSource(clip.uri, clip.trimInUs, clip.trimOutUs, clip.speed, clip.keepPitch)
+        is MediaClip -> if (clip.hasAudio) SoundSource(clip.uri, clip.trimInUs, clip.trimOutUs, clip.speed, clip.keepPitch) else null
         else -> null
     }
 
@@ -35,7 +35,39 @@ object Sound {
     fun signature(layer: Layer): String = buildString {
         clips(layer).forEach { c ->
             val s = source(c) ?: return@forEach
-            append(s.uri).append('|').append(c.startUs).append('|').append(s.trimInUs).append('|').append(s.trimOutUs).append(';')
+            append(s.uri).append('|').append(c.startUs).append('|').append(s.trimInUs).append('|').append(s.trimOutUs)
+                .append('|').append(s.speed).append('|').append(s.keepPitch).append(';')
         }
+    }
+
+    /**
+     * What a layer's sound player plays, in order: silences for the gaps (only those of at least
+     * [MIN_GAP_US]) and each audible clip's source. The player and its [PlaybackMap] are built from
+     * this one list, so they always agree.
+     */
+    fun playlist(layer: Layer): List<SoundItem> {
+        val out = mutableListOf<SoundItem>()
+        var cursor = 0L
+        clips(layer).forEach { c ->
+            val src = source(c) ?: return@forEach
+            val gap = c.startUs - cursor
+            if (gap >= MIN_GAP_US) out += SoundItem.Silence(cursor, gap)
+            out += SoundItem.Play(c, src)
+            cursor = c.endUs
+        }
+        return out
+    }
+
+    const val MIN_GAP_US = 1_000L
+}
+
+/** One entry of a sound player's playlist. */
+sealed interface SoundItem {
+    val timelineStartUs: Long
+
+    data class Silence(override val timelineStartUs: Long, val durationUs: Long) : SoundItem
+
+    data class Play(val clip: Clip, val source: SoundSource) : SoundItem {
+        override val timelineStartUs: Long get() = clip.startUs
     }
 }

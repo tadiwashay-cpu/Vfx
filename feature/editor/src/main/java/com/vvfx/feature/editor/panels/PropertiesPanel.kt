@@ -13,10 +13,13 @@ import com.vvfx.core.model.Clip
 import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.FontStyle
+import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.MotionBlurSettings
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
+import com.vvfx.core.model.Retimed
+import com.vvfx.core.model.Speed
 import com.vvfx.core.model.parentIdOrNull
 import com.vvfx.core.model.transformOrNull
 import com.vvfx.core.model.TextAlign
@@ -36,6 +39,7 @@ import com.vvfx.feature.editor.PanelKind
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import android.content.res.ColorStateList
+import kotlin.math.pow
 
 /**
  * Properties of the selected clip (transform with keyframes, parent, audio, fades, text styling),
@@ -229,6 +233,7 @@ class PropertiesPanel(
         if (overlay) blendSection(clip.id)
         transformSection(clip.id)
         parentSection(clip.id)
+        speedSection(clip.id, video = true, hasAudio = clip.hasAudio)
         if (clip.hasAudio) {
             content.addView(context.sectionLabel("Audio"))
             val volume = context.propertyRow("Volume", 0f, 2f, 1f, format = ::formatPercent) { v, f -> vm.setClipVolume(clip.id, v, f) }
@@ -258,6 +263,7 @@ class PropertiesPanel(
         val volume = context.propertyRow("Volume", 0f, 2f, 1f, format = ::formatPercent) { v, f -> vm.setClipVolume(clip.id, v, f) }
         content.addView(volume)
         updaters += { _, c, _ -> (c as? AudioClip)?.let { volume.setValue(it.volume); volume.setHighlighted(it.volume != 1f) } }
+        speedSection(clip.id, video = false, hasAudio = true)
         fadeSection(clip.id, clip.durationUs)
         content.addView(context.bodyText("Layer volume, pan, mute and solo are in the Audio tab.").withMargins(top = dp(10)))
     }
@@ -453,6 +459,63 @@ class PropertiesPanel(
             }
         }
     }
+
+    /**
+     * Clip speed: quick presets, a fine slider (log scale, 0.1× to 10×, applied on release because
+     * it reloads the clip), whether the sound keeps its pitch and, for video, the layer's frame
+     * blending, which fills in the frames between source frames.
+     */
+    private fun speedSection(clipId: String, video: Boolean, hasAudio: Boolean) {
+        content.addView(context.sectionLabel("Speed"))
+        val presets = Speed.presets
+        val (presetRow, presetGroup) = context.chipRow(presets.map(Speed::label), -1) { vm.setClipSpeed(clipId, presets[it]) }
+        content.addView(presetRow)
+        val slider = context.propertyRow("Speed", -1f, 1f, 0f, format = { Speed.label(speedFromSlider(it)) }) { v, final ->
+            if (final) vm.setClipSpeed(clipId, speedFromSlider(v))
+        }
+        content.addView(slider)
+        val pitch = if (hasAudio) {
+            val (row, group) = context.chipRow(listOf("Keep pitch", "Pitch follows speed"), 0) { vm.setKeepPitch(clipId, it == 0) }
+            content.addView(row)
+            group
+        } else {
+            null
+        }
+        val blendModes = FrameBlend.entries
+        val blend = if (video) {
+            content.addView(context.bodyText("Frame blending").withMargins(top = dp(6)))
+            val (row, group) = context.chipRow(blendModes.map { it.label }, 0) { i ->
+                vm.project?.layerOf(clipId)?.let { vm.setFrameBlend(it.id, blendModes[i]) }
+            }
+            content.addView(row)
+            group
+        } else {
+            null
+        }
+        val hint = context.bodyText(
+            if (video) {
+                "Frame mix cross-fades neighbouring frames; Pixel motion tracks movement and draws new in-between frames. " +
+                    "It applies to every clip on this layer with a changed speed. While playing, the preview shows plain frames; pause to see the blend."
+            } else {
+                "The clip's length on the timeline follows its speed."
+            },
+        )
+        content.addView(hint)
+        updaters += { s, c, _ ->
+            val r = c as? Retimed
+            val speed = r?.speed ?: 1f
+            val preset = presets.indexOf(speed)
+            if (preset >= 0) presetGroup.selectIndex(preset) else presetGroup.clearCheck()
+            slider.setValue(kotlin.math.log10(speed))
+            slider.setHighlighted(speed != 1f)
+            pitch?.selectIndex(if (r?.keepPitch != false) 0 else 1)
+            blend?.selectIndex(blendModes.indexOf(s.project?.layerOf(clipId)?.frameBlend ?: FrameBlend.OFF))
+        }
+    }
+
+    /** Slider position (-1..1, log10 of the speed) to a speed in 0.05 steps. */
+    private fun speedFromSlider(v: Float): Float =
+        Speed.clamp((Math.round(10.0.pow(v.toDouble()) * 20) / 20.0).toFloat())
 
     private fun fadeSection(clipId: String, durationUs: Long) {
         content.addView(context.sectionLabel("Fades"))

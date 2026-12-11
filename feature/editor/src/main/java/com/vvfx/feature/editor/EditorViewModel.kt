@@ -525,10 +525,29 @@ class EditorViewModel @Inject constructor(
         val current = project?.layer(layerId)?.frameBlend ?: return
         val next = FrameBlend.entries[(current.ordinal + 1) % FrameBlend.entries.size]
         edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(frameBlend = next) } }
-        _messages.tryEmit(
-            if (next == FrameBlend.OFF) "Frame blending off" else "Frame blending: ${next.label}. It applies to clips played at a changed speed (speed control comes next)",
-        )
+        _messages.tryEmit(frameBlendMessage(next))
     }
+
+    fun setFrameBlend(layerId: String, mode: FrameBlend) {
+        if (project?.layer(layerId)?.frameBlend == mode) return
+        edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(frameBlend = mode) } }
+        _messages.tryEmit(frameBlendMessage(mode))
+    }
+
+    private fun frameBlendMessage(mode: FrameBlend) =
+        if (mode == FrameBlend.OFF) "Frame blending off" else "Frame blending: ${mode.label}, for clips on this layer played at a changed speed"
+
+    /** Plays the clip at [speed] (0.1 to 10); its length on the timeline changes to match. */
+    fun setClipSpeed(clipId: String, speed: Float) {
+        val p = project ?: return
+        if (p.layerOf(clipId)?.locked == true) {
+            _messages.tryEmit("Unlock the layer to change its speed")
+            return
+        }
+        edit { TimelineEditor.setSpeed(it, clipId, speed) }
+    }
+
+    fun setKeepPitch(clipId: String, keep: Boolean) = edit { TimelineEditor.setKeepPitch(it, clipId, keep) }
 
     fun setLayerExpanded(layerId: String, expanded: Boolean) = edit { p -> TimelineEditor.updateLayer(p, layerId) { it.copy(expanded = expanded) } }
 

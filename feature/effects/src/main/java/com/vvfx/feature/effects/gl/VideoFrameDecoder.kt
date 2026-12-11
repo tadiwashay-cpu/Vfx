@@ -97,12 +97,33 @@ internal class VideoFrameDecoder(context: Context, val uri: String) {
      * Makes the texture show the frame for [sourceUs]. Returns false if no frame could be shown
      * (the caller then skips the overlay for this output frame).
      */
-    fun frameAt(sourceUs: Long): Boolean {
-        val goal = sourceUs + frameIntervalUs / 2
+    fun frameAt(sourceUs: Long): Boolean = show(sourceUs + frameIntervalUs / 2)
+
+    /**
+     * Makes the texture show the newest frame at or before [sourceUs] (not the nearest one): frame
+     * A of a blended pair. A millisecond of slack absorbs rounding in retimed source times.
+     */
+    fun frameAtOrBefore(sourceUs: Long): Boolean = show(sourceUs + FLOOR_SLACK_US)
+
+    /**
+     * Draws the frame that follows the one showing: frame B of a blended pair. False at the end of
+     * the stream, or if nothing is showing yet.
+     */
+    fun advance(): Boolean {
+        if (shownUs < 0) return false
+        if (pendingIndex < 0 && !fetchNext()) return false
+        draw(pendingIndex, pendingUs)
+        pendingIndex = -1
+        lastGoalUs = shownUs
+        return true
+    }
+
+    /** Shows the newest frame whose timestamp is at or before [goal]. */
+    private fun show(goal: Long): Boolean {
         if (goal == lastGoalUs && shownUs >= 0) return true
         val behind = shownUs >= 0 && goal < shownUs
         val farAhead = shownUs >= 0 && goal > shownUs + SEEK_AHEAD_US && (pendingIndex < 0 || goal > pendingUs + SEEK_AHEAD_US)
-        if (behind || farAhead || (shownUs < 0 && lastGoalUs == Long.MIN_VALUE && sourceUs > SEEK_AHEAD_US)) seek(sourceUs)
+        if (behind || farAhead || (shownUs < 0 && lastGoalUs == Long.MIN_VALUE && goal > SEEK_AHEAD_US)) seek(goal)
         lastGoalUs = goal
 
         // Walk forward, keeping the newest frame that is due; draw only that one.
@@ -217,5 +238,6 @@ internal class VideoFrameDecoder(context: Context, val uri: String) {
         const val DECODE_TIMEOUT_MS = 600L
         const val DEQUEUE_TIMEOUT_US = 5_000L
         const val FRAME_WAIT_MS = 250L
+        const val FLOOR_SLACK_US = 1_000L
     }
 }

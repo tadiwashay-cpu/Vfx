@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToLong
 
 /** Interpolation used for the segment that starts at a keyframe. */
 @Serializable
@@ -266,6 +267,22 @@ data class AnimatableProperty(
         if (inside.isNotEmpty()) return copy(keyframes = inside)
         // Nothing left inside: freeze at the value the clip would have shown at its start.
         return AnimatableProperty(AnimatableProperty(value, shifted).valueAt(0))
+    }
+
+    /**
+     * Stretches the animation in time by [factor] (a speed change from s to s' stretches by s/s'),
+     * keeping keyframes within 0..[durationUs]. Handle speeds are per second, so they scale by 1/[factor].
+     */
+    fun timeScaled(factor: Double, durationUs: Long): AnimatableProperty {
+        if (!isAnimated || factor == 1.0 || factor <= 0.0) return this
+        val scaled = keyframes.map { k ->
+            k.copy(
+                timeUs = (k.timeUs * factor).roundToLong().coerceIn(0, durationUs),
+                inEase = k.inEase?.let { it.copy(speed = (it.speed / factor).toFloat()) },
+                outEase = k.outEase?.let { it.copy(speed = (it.speed / factor).toFloat()) },
+            )
+        }.distinctBy { it.timeUs }
+        return copy(keyframes = scaled)
     }
 
     fun previousKeyframeTime(timeUs: Long): Long? = keyframes.lastOrNull { it.timeUs < timeUs - KEYFRAME_TOLERANCE_US }?.timeUs

@@ -122,7 +122,21 @@ internal class FxProgram(vertexSource: String, fragmentSource: String) {
 }
 
 /** An offscreen color texture with its framebuffer. */
-internal class RenderTarget(val textureId: Int, val fboId: Int)
+internal class RenderTarget(val textureId: Int, val fboId: Int, val width: Int = 0, val height: Int = 0) {
+    fun delete() {
+        GLES20.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+        GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+    }
+
+    companion object {
+        /** A [width]x[height] texture (linear filtering, clamped edges) with a framebuffer on it. */
+        fun create(width: Int, height: Int, highPrecision: Boolean): RenderTarget {
+            val tex = androidx.media3.common.util.GlUtil.createTexture(width, height, highPrecision)
+            val fbo = androidx.media3.common.util.GlUtil.createFboForTexture(tex)
+            return RenderTarget(tex, fbo, width, height)
+        }
+    }
+}
 
 /** Recycles intermediate frame-sized render targets between passes. */
 internal class RenderTargetPool(private val highPrecision: Boolean) {
@@ -142,9 +156,7 @@ internal class RenderTargetPool(private val highPrecision: Boolean) {
 
     fun acquire(): RenderTarget {
         free.removeFirstOrNull()?.let { return it }
-        val tex = androidx.media3.common.util.GlUtil.createTexture(width, height, highPrecision)
-        val fbo = androidx.media3.common.util.GlUtil.createFboForTexture(tex)
-        return RenderTarget(tex, fbo).also { all += it }
+        return RenderTarget.create(width, height, highPrecision).also { all += it }
     }
 
     fun recycle(target: RenderTarget) {
@@ -152,10 +164,7 @@ internal class RenderTargetPool(private val highPrecision: Boolean) {
     }
 
     fun release() {
-        all.forEach {
-            GLES20.glDeleteFramebuffers(1, intArrayOf(it.fboId), 0)
-            GLES20.glDeleteTextures(1, intArrayOf(it.textureId), 0)
-        }
+        all.forEach { it.delete() }
         all.clear()
         free.clear()
     }
