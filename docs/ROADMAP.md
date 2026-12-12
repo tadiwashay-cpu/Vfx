@@ -8,7 +8,7 @@ Done in this round: playhead at the screen centre; preview Transform mode; effec
 
 Next, in this order:
 
-1. **Colour scopes**: waveform, vectorscope and histogram in the Color panel.
+1. **Colour scopes**: done in December 2026. Waveform, RGB parade, vectorscope and histogram, behind the scope button in the Color panel.
 2. **Smooth preview on weak phones**: the preview drops to a lower resolution while playing or scrubbing and goes back to full when it stops, with a badge showing the resolution in use (for example "Auto · 50%"). It renders only the pixels the screen shows, and heavy effects are prepared off the playback path so the preview keeps responding.
 3. **Keyframe drag-past and lock**: drag one or more keyframes past their neighbours to swap their order, and lock a keyframe so a drag can't move it.
 4. **More v_ effects** from the import log: v_ film stocks (Magic Bullet Film, FilmConvert) and a motion warp: see section 4. Done in December 2026: v_Looks, Twitch time twitches, the warps (v_Fisheye, v_Squeeze, v_Bulge, v_Twirl, v_Waves, v_Ripple, with Sapphire, BCC and After Effects warps mapped to them), v_CircleWipe, v_LinearWipe, v_Scratches and v_SliceShift. Then `.vfx` project files and the whole-UI design pass.
@@ -44,7 +44,6 @@ Groundwork these need:
 
 ## 2. Still open from the original plan
 
-- Colour scopes (waveform, vectorscope, histogram) in the Color panel.
 - The Outfit font across the UI. It is free on Google Fonts under the SIL OFL, and the `.ttf` files go in `core/ui/src/main/res/font/`.
 - Blur behind bottom sheets. This needs `RenderEffect` on Android 12 and later; older versions get a dim instead.
 - MotionLayout for panel transitions. Panels use ValueAnimator today, so switch only if it adds something.

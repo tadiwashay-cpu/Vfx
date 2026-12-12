@@ -25,8 +25,12 @@ import com.vvfx.core.model.TextDraw
 import com.vvfx.core.model.TransformValues
 import com.vvfx.core.model.WarpBake
 import com.vvfx.feature.effects.FrameRecipeProvider
+import com.vvfx.feature.effects.ScopeFrame
+import com.vvfx.feature.effects.ScopeTap
 import com.vvfx.feature.effects.lut.LutStore
 import com.vvfx.feature.effects.text.TextEngine
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.min
 import kotlin.math.pow
 
@@ -53,6 +57,8 @@ internal class FxRenderer(
     context: Context,
     private val provider: FrameRecipeProvider,
     useHdr: Boolean,
+    /** Copy finished frames to [ScopeTap] while it has a listener (the preview only). */
+    private val scopes: Boolean = false,
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity= */ 1) {
 
     private enum class Kind(val source: String) {
@@ -102,6 +108,8 @@ internal class FxRenderer(
     private var height = 0
     private var firstFrameUs = Long.MIN_VALUE
     private val savedFbo = IntArray(1)
+    /** Small target the finished frame is copied into for the scopes. */
+    private var scopeTarget: RenderTarget? = null
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth
@@ -117,7 +125,13 @@ internal class FxRenderer(
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
             GLES20.glDisable(GLES20.GL_BLEND)
             frameCounter++
-            execute(plan(recipe), inputTexId)
+            val steps = plan(recipe)
+            val scopeListener = if (scopes) ScopeTap.listener else null
+            if (scopeListener != null && steps.isNotEmpty()) {
+                // One more pass so the finished frame sits in a texture the scopes can copy.
+                steps += Step(Kind.COPY, intArrayOf(steps.last().output), steps.maxOf { it.output } + 1) { _, _ -> }
+            }
+            execute(steps, inputTexId, scopeListener)
             evictIdleDecoders()
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GlUtil.checkGlError()
@@ -147,6 +161,8 @@ internal class FxRenderer(
             decoders.values.forEach { it.release() }
             decoders.clear()
             blender.release()
+            scopeTarget?.delete()
+            scopeTarget = null
             if (dummyTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(dummyTexture), 0)
             dummyTexture = 0
         } catch (e: Exception) {
@@ -156,7 +172,7 @@ internal class FxRenderer(
 
     // region Planning --------------------------------------------------------------------------------
 
-    private fun plan(recipe: FrameRecipe): List<Step> {
+    private fun plan(recipe: FrameRecipe): MutableList<Step> {
         val steps = mutableListOf<Step>()
         externals.clear()
         var next = 1
@@ -795,8 +811,10 @@ internal class FxRenderer(
 
     // region Execution -------------------------------------------------------------------------------
 
-    private fun execute(steps: List<Step>, inputTexId: Int) {
+    /** Runs [steps]; with a [scopeListener], the input of the final pass (the finished frame) is copied to it first. */
+    private fun execute(steps: List<Step>, inputTexId: Int, scopeListener: ((ScopeFrame) -> Unit)? = null) {
         if (steps.isEmpty()) {
+            scopeListener?.let { copyForScopes(inputTexId, it) }
             runStep(Step(Kind.COPY, intArrayOf(0), 1) { _, _ -> }, intArrayOf(inputTexId), finalPass = true)
             return
         }
@@ -815,6 +833,7 @@ internal class FxRenderer(
                 }
             }
             if (isFinal) {
+                scopeListener?.let { copyForScopes(inputTex[0], it) }
                 runStep(step, inputTex, finalPass = true)
             } else {
                 val target = targets.acquire()
@@ -825,6 +844,32 @@ internal class FxRenderer(
             step.inputs.forEach { r -> if (r > 0 && lastUse[r] == i) registers.remove(r)?.let(targets::recycle) }
         }
         registers.values.forEach(targets::recycle)
+    }
+
+    /** Draws [texId] into a small target, reads it back (top row first) and hands it to [listener]. */
+    private fun copyForScopes(texId: Int, listener: (ScopeFrame) -> Unit) {
+        val long = ScopeTap.MAX_SIDE
+        val (sw, sh) = if (width >= height) {
+            long to (long * height / width.coerceAtLeast(1)).coerceAtLeast(1)
+        } else {
+            (long * width / height.coerceAtLeast(1)).coerceAtLeast(1) to long
+        }
+        val target = scopeTarget?.takeIf { it.width == sw && it.height == sh } ?: run {
+            scopeTarget?.delete()
+            RenderTarget.create(sw, sh, false).also { scopeTarget = it }
+        }
+        GlUtil.focusFramebufferUsingCurrentContext(target.fboId, sw, sh)
+        runStep(Step(Kind.COPY, intArrayOf(0), 0) { _, _ -> }, intArrayOf(texId), finalPass = false)
+        val buf = ByteBuffer.allocateDirect(sw * sh * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, sw, sh, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        // GL rows run bottom first.
+        val out = ByteArray(sw * sh * 4)
+        val row = sw * 4
+        for (y in 0 until sh) {
+            buf.position((sh - 1 - y) * row)
+            buf.get(out, y * row, row)
+        }
+        listener(ScopeFrame(sw, sh, out))
     }
 
     private fun runStep(step: Step, inputTex: IntArray, finalPass: Boolean) {

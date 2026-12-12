@@ -19,11 +19,14 @@ fun interface FrameRecipeProvider {
     fun recipeAt(presentationTimeUs: Long, sinceFirstFrameUs: Long): FrameRecipe
 }
 
-/** The single Media3 effect that runs the whole VVFX pipeline for a stream of frames. */
+/**
+ * The single Media3 effect that runs the whole VVFX pipeline for a stream of frames. With
+ * [scopes] on (the preview), finished frames also go to [ScopeTap] while the scopes are showing.
+ */
 @UnstableApi
-class VvfxGlEffect(private val provider: FrameRecipeProvider) : GlEffect {
+class VvfxGlEffect(private val provider: FrameRecipeProvider, private val scopes: Boolean = false) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        FxRenderer(context, provider, useHdr)
+        FxRenderer(context, provider, useHdr, scopes)
 }
 
 /**

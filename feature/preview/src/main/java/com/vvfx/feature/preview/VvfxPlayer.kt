@@ -178,7 +178,7 @@ class VvfxPlayer(context: Context) {
         if (canvas != p.canvas) {
             canvas = p.canvas
             val (w, h) = p.canvas.sizeForShortSide(PREVIEW_SHORT_SIDE)
-            mainPlayer.setVideoEffects(listOf(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT), VvfxGlEffect(videoProvider)))
+            mainPlayer.setVideoEffects(listOf(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT), VvfxGlEffect(videoProvider, scopes = true)))
             redraw = true
         }
         if (livePositionUs > p.durationUs) {

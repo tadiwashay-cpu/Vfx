@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.chip.ChipGroup
@@ -52,6 +53,13 @@ class ColorPanel(
     private var lutRefs: List<String?> = emptyList()
     private var targetId: String? = null
 
+    private val scopeView = ScopeView(context).apply {
+        mode = scopeMode
+        onStartListening = { vm.player.refreshFrame() }
+    }
+    private val scopeSection = context.vertical().apply { visibility = View.GONE }
+    private lateinit var scopeButton: ImageButton
+
     init {
         addView(empty, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         scroll.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -62,8 +70,23 @@ class ColorPanel(
     private fun buildControls() {
         val head = context.horizontal()
         head.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        scopeButton = context.iconButton(UiR.drawable.ic_scope, "Scopes") { setScopes(!scopesOn) }
+        head.addView(scopeButton)
         head.addView(context.iconButton(UiR.drawable.ic_reset, "Reset grade") { targetId?.let { id -> vm.editGrade(id) { ColorGrade() } } })
         content.addView(head)
+
+        val modes = ScopeView.Mode.entries
+        val (modeRow, _) = context.chipRow(modes.map { it.label }, scopeMode.ordinal) { i ->
+            scopeMode = modes[i]
+            scopeView.mode = modes[i]
+        }
+        scopeSection.addView(modeRow)
+        scopeSection.addView(
+            scopeView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(150)).apply { topMargin = dp(8) },
+        )
+        content.addView(scopeSection)
+        setScopes(scopesOn)
 
         val wheelRow = context.horizontal().apply { gravity = Gravity.TOP }
         Wheel.entries.forEach { w ->
@@ -114,6 +137,13 @@ class ColorPanel(
             sliderRows[s] = row
             content.addView(row)
         }
+    }
+
+    private fun setScopes(on: Boolean) {
+        scopesOn = on
+        scopeButton.isSelected = on
+        scopeSection.visibility = if (on) View.VISIBLE else View.GONE
+        scopeView.live = on
     }
 
     private fun formatFor(s: GradeSlider): (Float) -> String = when (s) {
@@ -186,5 +216,11 @@ class ColorPanel(
         currentLut = grade.lutId
         rebuildLuts(grade.lutId)
         sliderRows[GradeSlider.LUT_INTENSITY]?.isEnabled = grade.lutId != null
+    }
+
+    private companion object {
+        // Remembered while the app runs, so the scopes stay as they were when the panel reopens.
+        var scopesOn = false
+        var scopeMode = ScopeView.Mode.WAVEFORM
     }
 }
