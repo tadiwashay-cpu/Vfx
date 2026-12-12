@@ -65,6 +65,8 @@ internal class FxRenderer(
         WARP(FxShaders.WARP), LENS_BLUR(FxShaders.LENS_BLUR), GLOW_PREP(FxShaders.GLOW_PREP),
         FILM_GLOW_COMBINE(FxShaders.FILM_GLOW_COMBINE), DETAIL_SHARPEN(FxShaders.DETAIL_SHARPEN),
         UNSHARP(FxShaders.UNSHARP), BRIGHTNESS_CONTRAST(FxShaders.BRIGHTNESS_CONTRAST), EXPOSURE(FxShaders.EXPOSURE),
+        LOOK(FxShaders.LOOK), DIFFUSE_PREP(FxShaders.DIFFUSE_PREP), DIFFUSE_COMBINE(FxShaders.DIFFUSE_COMBINE),
+        HAZE(FxShaders.HAZE), EDGE_SOFT(FxShaders.EDGE_SOFT),
     }
 
     /**
@@ -80,6 +82,8 @@ internal class FxRenderer(
     private val programs = HashMap<Kind, FxProgram>()
     private val targets = RenderTargetPool(useHdr)
     private val lutTextures = HashMap<String, Pair<Int, Int>>() // ref -> (texId, size)
+    /** v_Looks tables uploaded as textures, by bake key, least recently used first. */
+    private val lookTextures = LinkedHashMap<String, Int>(16, 0.75f, true)
     /** Text layers, per composition instance ("" is the top level). */
     private val textTextures = HashMap<String, OverlayTexture>()
     private val textLastUsed = HashMap<String, Long>()
@@ -131,6 +135,8 @@ internal class FxRenderer(
             targets.release()
             lutTextures.values.forEach { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
             lutTextures.clear()
+            lookTextures.values.forEach { GLES20.glDeleteTextures(1, intArrayOf(it), 0) }
+            lookTextures.clear()
             textTextures.values.forEach { it.release() }
             textTextures.clear()
             textLastUsed.clear()
@@ -507,6 +513,68 @@ internal class FxRenderer(
                     }
                     cur = out
                 }
+                EffectType.V_LOOKS -> {
+                    val bake = node.look ?: continue
+                    val mix = node.param("strength") / 100f
+                    if (mix <= 0f) continue
+                    val tex = lookTexture(bake)
+                    val out = reg()
+                    steps += Step(Kind.LOOK, intArrayOf(cur), out) { p, _ ->
+                        p.bindTexture("uLut", 1, tex)
+                        p.set1f("uLutSize", bake.lut.size.toFloat())
+                        p.set1f("uMix", mix.coerceIn(0f, 1f))
+                    }
+                    cur = out
+                }
+                EffectType.V_DIFFUSION -> {
+                    val strength = node.param("strength") / 100f
+                    val size = node.param("size") * scale
+                    if (strength <= 0f || size < 0.5f) continue
+                    val prep = reg()
+                    steps += Step(Kind.DIFFUSE_PREP, intArrayOf(cur), prep) { p, _ ->
+                        p.set1f("uHighlights", node.param("highlights") / 100f)
+                        p.set1f("uThreshold", 0.35f + 0.55f * node.param("bias") / 100f)
+                    }
+                    // Two passes (a third, then the full size) so large sizes stay smooth.
+                    val soft = blur(steps, blur(steps, prep, size / 3f, reg), size, reg)
+                    val out = reg()
+                    steps += Step(Kind.DIFFUSE_COMBINE, intArrayOf(cur, soft), out) { p, inputs ->
+                        p.bindTexture("uGlow", 1, inputs[1])
+                        p.set1f("uStrength", strength.coerceIn(0f, 1f))
+                        p.set1f("uGain", 2f.pow(node.param("brightness")))
+                        p.set3f("uTint", ColorMath.hsvToRgb(node.param("tintHue") / 360f, node.param("tint").coerceIn(0f, 1f), 1f))
+                    }
+                    cur = out
+                }
+                EffectType.V_HAZE -> {
+                    val strength = node.param("strength") / 100f
+                    if (strength <= 0f) continue
+                    val size = node.param("size") * scale
+                    val soft = if (size >= 0.5f) blur(steps, blur(steps, cur, size / 3f, reg), size, reg) else cur
+                    val out = reg()
+                    steps += Step(Kind.HAZE, intArrayOf(cur, soft), out) { p, inputs ->
+                        p.bindTexture("uBlur", 1, inputs[1])
+                        p.set1f("uStrength", strength.coerceIn(0f, 1f))
+                        p.set1f("uVeil", node.param("veil") / 100f)
+                        p.set1f("uGain", 2f.pow(node.param("brightness")))
+                        p.set3f("uColor", ColorMath.hsvToRgb(node.param("hazeHue") / 360f, node.param("hazeColor").coerceIn(0f, 1f), 1f))
+                    }
+                    cur = out
+                }
+                EffectType.V_EDGE_SOFT -> {
+                    val strength = node.param("strength") / 100f
+                    val size = node.param("size") * scale
+                    if (strength <= 0f || size < 0.5f) continue
+                    val soft = blur(steps, cur, size, reg)
+                    val out = reg()
+                    steps += Step(Kind.EDGE_SOFT, intArrayOf(cur, soft), out) { p, inputs ->
+                        p.bindTexture("uBlur", 1, inputs[1])
+                        p.set1f("uStrength", strength.coerceIn(0f, 1f))
+                        p.set1f("uRadius", node.param("radius"))
+                        p.set1f("uFeather", node.param("feather").coerceIn(0f, 1f))
+                    }
+                    cur = out
+                }
                 EffectType.V_RETIME -> Unit
                 else -> {
                     val kind = when (node.type) {
@@ -637,6 +705,29 @@ internal class FxRenderer(
 
     // region Resources -----------------------------------------------------------------------------
 
+    /** The texture of a v_Looks table, uploaded on first use; a few recent ones are kept. */
+    private fun lookTexture(bake: com.vvfx.core.model.Looks.Bake): Int {
+        lookTextures[bake.key]?.let { return it }
+        while (lookTextures.size >= MAX_LOOK_TEXTURES) {
+            val eldest = lookTextures.entries.first()
+            GLES20.glDeleteTextures(1, intArrayOf(eldest.value), 0)
+            lookTextures.remove(eldest.key)
+        }
+        val lut = bake.lut
+        val bmp = Bitmap.createBitmap(lut.toPackedArgb(), lut.size * lut.size, lut.size, Bitmap.Config.ARGB_8888)
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        bmp.recycle()
+        lookTextures[bake.key] = tex[0]
+        return tex[0]
+    }
+
     private fun lutTexture(ref: String): Pair<Int, Int>? {
         lutTextures[ref]?.let { return it }
         val lut = lutStore.get(ref) ?: return null
@@ -747,6 +838,9 @@ internal class FxRenderer(
         const val TAG = "FxRenderer"
         /** Matches the `uRows[32]` array size in the shaders. */
         const val MAX_MOTION_SAMPLES = 16
+
+        /** Looks tables kept on the GPU; far more than one frame uses, so none is freed mid-frame. */
+        const val MAX_LOOK_TEXTURES = 12
         val IDENTITY_ROWS = InverseRows(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f), 1)
         /** Decoders open at once (overlays, retimed clips, clips inside compositions); hardware decoders are limited. */
         const val MAX_DECODERS = 6

@@ -52,18 +52,18 @@ object PresetImport {
         val mapped = ArrayList<Pair<String, String>>()
         val px = REF / minOf(preset.width, preset.height).coerceAtLeast(1)
         val ctx = Ctx(timeScale, px)
-        val effects = preset.effects.mapNotNull { fx ->
+        val effects = preset.effects.flatMap { fx ->
             val label = label(fx)
             val converter = converters.entries.firstOrNull { (prefix, _) -> fx.matchName.startsWith(prefix) }?.value
             if (converter == null) {
                 notes += ImportNote(label, missingMessage(fx), missing = true)
-                null
+                emptyList()
             } else {
                 val effectNotes = ArrayList<String>()
-                val effect = converter(fx, ctx, newId(), effectNotes)
+                val made = converter(fx, ctx, newId, effectNotes)
                 effectNotes.forEach { notes += ImportNote(label, it, missing = false) }
-                if (effect != null) mapped += label to effect.type.label
-                effect
+                if (made.isNotEmpty()) mapped += label to made.joinToString(" + ") { it.type.label }
+                made
             }
         }
         var opacity: AnimatableProperty? = null
@@ -116,7 +116,6 @@ object PresetImport {
     private fun label(fx: FfxEffect): String = fx.displayName.ifBlank { fx.matchName }.removeSuffix(" OBSOLETE").trim()
 
     private fun missingMessage(fx: FfxEffect): String = when {
-        fx.matchName.startsWith("MB LookSuite") -> "Magic Bullet Looks has no v_ version yet (v_Looks is next)"
         fx.matchName.startsWith("Magic_Bullet_Suite") -> "${label(fx)} has no v_ version yet"
         fx.matchName.startsWith("FC ") -> "FilmConvert has no v_ version yet"
         else -> "No v_ version yet"
@@ -124,7 +123,7 @@ object PresetImport {
 
     // region Conversion helpers ---------------------------------------------------------------------
 
-    private class Ctx(val timeScale: Double, val px: Double) {
+    internal class Ctx(val timeScale: Double, val px: Double) {
         /** Property from [p] (or [default] when the preset lacks it), values mapped by v * scale + offset. */
         fun prop(p: FfxParam?, default: Float, scale: Double = 1.0, offset: Double = 0.0): AnimatableProperty {
             if (p == null) return AnimatableProperty(default)
@@ -154,7 +153,7 @@ object PresetImport {
     }
 
     /** Builds an effect of [type] from (key, property) pairs; keys not given keep their defaults. */
-    private fun build(type: EffectType, id: String, props: List<Pair<String, AnimatableProperty>>): Effect =
+    internal fun build(type: EffectType, id: String, props: List<Pair<String, AnimatableProperty>>): Effect =
         props.fold(Effect(id, type)) { e, (key, prop) -> e.withProperty(key, prop) }
 
     /** 0-based menu index from a 1-based preset menu value. */
@@ -184,20 +183,25 @@ object PresetImport {
     // region Converters ----------------------------------------------------------------------------------
 
     /** Match-name prefix → converter. Order matters only for overlapping prefixes. */
-    private val converters: Map<String, (FfxEffect, Ctx, String, MutableList<String>) -> Effect?> = linkedMapOf(
-        "S_Shake" to ::shake,
-        "S_Flicker" to ::flicker,
-        "S_BlurMoCurves" to ::blurMo,
-        "S_Sharpen" to ::sharpen,
-        "Videocopilot Twitch" to ::twitch,
-        "Twixtor" to ::twixtor,
-        "BCC6LensBlur" to ::lensBlur,
-        "BCC Lens Blur" to ::lensBlur,
-        "BCC Fast Film Glow" to ::filmGlow,
-        "ADBE Brightness & Contrast 2" to ::brightnessContrast,
-        "ADBE Exposure2" to ::exposure,
-        "ADBE Unsharp Mask2" to ::unsharp,
+    private val converters: Map<String, (FfxEffect, Ctx, () -> String, MutableList<String>) -> List<Effect>> = linkedMapOf(
+        "S_Shake" to one(::shake),
+        "S_Flicker" to one(::flicker),
+        "S_BlurMoCurves" to one(::blurMo),
+        "S_Sharpen" to one(::sharpen),
+        "Videocopilot Twitch" to one(::twitch),
+        "Twixtor" to one(::twixtor),
+        "BCC6LensBlur" to one(::lensBlur),
+        "BCC Lens Blur" to one(::lensBlur),
+        "BCC Fast Film Glow" to one(::filmGlow),
+        "MB LookSuite" to LooksImport::convert,
+        "ADBE Brightness & Contrast 2" to one(::brightnessContrast),
+        "ADBE Exposure2" to one(::exposure),
+        "ADBE Unsharp Mask2" to one(::unsharp),
     )
+
+    /** A converter that makes at most one effect. */
+    private fun one(f: (FfxEffect, Ctx, String, MutableList<String>) -> Effect?): (FfxEffect, Ctx, () -> String, MutableList<String>) -> List<Effect> =
+        { fx, c, newId, notes -> listOfNotNull(f(fx, c, newId(), notes)) }
 
     private fun shake(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
         fun p(name: String, def: Float, scale: Double = 1.0) = c.prop(fx.param(name), def, scale)

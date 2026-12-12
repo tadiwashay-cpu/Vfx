@@ -145,6 +145,7 @@ class EditorViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val projectId: String = savedStateHandle.get<String>(EXTRA_PROJECT_ID).orEmpty()
+    private val handle = savedStateHandle
 
     val player = VvfxPlayer(context)
     private val exportEngine = ExportEngine(context)
@@ -175,6 +176,12 @@ class EditorViewModel @Inject constructor(
             }
             history = History(present = p)
             publish(p, selected = null)
+            // Videos shared to VVFX: imported once, when the editor first opens the new project.
+            val shared = handle.get<ArrayList<Uri>>(EXTRA_IMPORT)
+            if (!shared.isNullOrEmpty() && handle.get<Boolean>(KEY_IMPORT_DONE) != true) {
+                handle[KEY_IMPORT_DONE] = true
+                importMedia(shared)
+            }
         }
     }
 
@@ -539,16 +546,36 @@ class EditorViewModel @Inject constructor(
 
     // region Import -----------------------------------------------------------------------------------
 
-    private fun persist(uri: Uri) {
-        runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    /**
+     * A reference to [uri] that stays readable after this session: the picker's own uri when the
+     * app can keep access to it, otherwise (a video shared from another app) a copy in app storage.
+     */
+    private suspend fun keepReadable(uri: Uri): Uri {
+        if (uri.scheme == "file") return uri
+        val kept = runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
+        if (kept) return uri
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                // Each copy in its own folder, under the file's own name, so the clip keeps its name.
+                val dir = java.io.File(context.filesDir, "imports/${Ids.new()}").apply { mkdirs() }
+                val type = context.contentResolver.getType(uri).orEmpty()
+                val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "mp4"
+                val shown = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                val name = shown?.replace(Regex("[/\\\\:*?\"<>|]"), "_")?.takeIf { it.isNotBlank() } ?: "video.$ext"
+                val file = java.io.File(dir, name)
+                context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it, 1 shl 16) } }
+                Uri.fromFile(file)
+            }.getOrDefault(uri)
+        }
     }
 
     fun importMedia(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            uris.forEach(::persist)
-            val infos = uris.mapNotNull { probe.probe(it) }.filter { it.hasVideo && it.durationUs >= MIN_CLIP_US }
+            val readable = uris.map { keepReadable(it) }
+            val infos = readable.mapNotNull { probe.probe(it) }.filter { it.hasVideo && it.durationUs >= MIN_CLIP_US }
             _state.update { it.copy(busy = false) }
             if (infos.size < uris.size) _messages.tryEmit("${uris.size - infos.size} file(s) couldn't be read as video")
             if (infos.isEmpty()) return@launch
@@ -579,8 +606,8 @@ class EditorViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            uris.forEach(::persist)
-            val infos = uris.mapNotNull { probe.probe(it) }.filter { it.hasVideo && it.durationUs >= MIN_CLIP_US }
+            val readable = uris.map { keepReadable(it) }
+            val infos = readable.mapNotNull { probe.probe(it) }.filter { it.hasVideo && it.durationUs >= MIN_CLIP_US }
             _state.update { it.copy(busy = false) }
             if (infos.size < uris.size) _messages.tryEmit("${uris.size - infos.size} file(s) couldn't be read as video")
             if (infos.isEmpty()) return@launch
@@ -612,8 +639,7 @@ class EditorViewModel @Inject constructor(
 
     fun importAudio(uri: Uri) {
         viewModelScope.launch {
-            persist(uri)
-            val info = probe.probe(uri)
+            val info = probe.probe(keepReadable(uri))
             if (info == null || !info.hasAudio) {
                 _messages.tryEmit("That file has no audio track")
                 return@launch
@@ -1143,6 +1169,11 @@ class EditorViewModel @Inject constructor(
         editEffects(clipId, final) { EffectStack.setParamAt(it, effectId, key, value, local) }
     }
 
+    /** Sets several static settings of one effect as one edit (v_Looks curve points). */
+    fun setEffectParams(clipId: String, effectId: String, values: Map<String, Float>, final: Boolean) {
+        editEffects(clipId, final) { stack -> EffectStack.update(stack, effectId) { e -> e.copy(params = e.params + values) } }
+    }
+
     /** The diamond next to an effect parameter: adds a keyframe at the playhead or removes the one there. */
     fun toggleEffectKeyframe(clipId: String, effectId: String, key: String) {
         val c = project?.clip(clipId) ?: return
@@ -1253,6 +1284,10 @@ class EditorViewModel @Inject constructor(
 
     companion object {
         const val EXTRA_PROJECT_ID = "projectId"
+
+        /** Videos (an ArrayList of Uri) to import into the project when the editor opens it. */
+        const val EXTRA_IMPORT = "import"
+        private const val KEY_IMPORT_DONE = "importDone"
         private const val SAVE_DEBOUNCE_MS = 700L
         private const val DEFAULT_CLIP_US = 3_000_000L
     }

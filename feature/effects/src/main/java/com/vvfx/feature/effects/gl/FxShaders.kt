@@ -820,6 +820,89 @@ void main() {
 }
 """
 
+    // region Looks ------------------------------------------------------------------------------------
+
+    /** v_Looks: the look's colour tools baked into a 3D table (2D-packed like the grade LUT), mixed by strength. */
+    const val LOOK = HEADER + """
+uniform sampler2D uLut;
+uniform float uLutSize;
+uniform float uMix;
+vec3 applyLut(vec3 c) {
+  float n = uLutSize;
+  float b = c.b * (n - 1.0);
+  float b0 = floor(b);
+  float b1 = min(b0 + 1.0, n - 1.0);
+  float fb = b - b0;
+  float x = c.r * (n - 1.0) + 0.5;
+  float y = (c.g * (n - 1.0) + 0.5) / n;
+  vec2 uv0 = vec2((b0 * n + x) / (n * n), y);
+  vec2 uv1 = vec2((b1 * n + x) / (n * n), y);
+  return mix(texture2D(uLut, uv0).rgb, texture2D(uLut, uv1).rgb, fb);
+}
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 c = clamp(src.rgb, 0.0, 1.0);
+  gl_FragColor = vec4(mix(c, applyLut(c), uMix), src.a);
+}
+"""
+
+    /** v_Diffusion, step 1: what spreads. With highlights only, just the parts above the bias point. */
+    const val DIFFUSE_PREP = HEADER + """
+uniform float uHighlights;
+uniform float uThreshold;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  float l = dot(src.rgb, vec3(0.2126, 0.7152, 0.0722));
+  float k = smoothstep(uThreshold - 0.25, uThreshold + 0.25, l);
+  gl_FragColor = vec4(src.rgb * mix(1.0, k, uHighlights), src.a);
+}
+"""
+
+    /** v_Diffusion, step 2: the spread light screened over the picture. */
+    const val DIFFUSE_COMBINE = HEADER + """
+uniform sampler2D uGlow;
+uniform float uStrength;
+uniform float uGain;
+uniform vec3 uTint;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 g = clamp(texture2D(uGlow, vUv).rgb * uGain * uTint, 0.0, 1.0);
+  vec3 lit = 1.0 - (1.0 - src.rgb) * (1.0 - g);
+  gl_FragColor = vec4(mix(src.rgb, lit, uStrength), src.a);
+}
+"""
+
+    /** v_Haze: a coloured veil (from flat colour to the softened picture) screened over the frame. */
+    const val HAZE = HEADER + """
+uniform sampler2D uBlur;
+uniform float uStrength;
+uniform float uVeil;
+uniform float uGain;
+uniform vec3 uColor;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec3 b = texture2D(uBlur, vUv).rgb;
+  vec3 veil = clamp(uColor * uGain * mix(b, vec3(1.0), uVeil), 0.0, 1.0);
+  vec3 hazed = 1.0 - (1.0 - src.rgb) * (1.0 - veil);
+  gl_FragColor = vec4(mix(src.rgb, hazed, uStrength), src.a);
+}
+"""
+
+    /** v_EdgeSoftness: the softened picture toward the frame edges, sharp in the middle. */
+    const val EDGE_SOFT = HEADER + """
+uniform sampler2D uBlur;
+uniform float uStrength;
+uniform float uRadius;
+uniform float uFeather;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec4 b = texture2D(uBlur, vUv);
+  float d = length((vUv - 0.5) * 2.0) * 0.70710678;
+  float m = smoothstep(uRadius * (1.0 - uFeather), uRadius, d) * uStrength;
+  gl_FragColor = mix(src, b, m);
+}
+"""
+
     // endregion
 
     /** Every fragment shader, for offline validation. */
@@ -833,5 +916,6 @@ void main() {
             "flow_fine" to FLOW_FINE, "flow_smooth" to FLOW_SMOOTH, "frame_warp" to FRAME_WARP,
             "warp" to WARP, "lens_blur" to LENS_BLUR, "glow_prep" to GLOW_PREP, "film_glow_combine" to FILM_GLOW_COMBINE,
             "detail_sharpen" to DETAIL_SHARPEN, "unsharp" to UNSHARP, "brightness_contrast" to BRIGHTNESS_CONTRAST, "exposure" to EXPOSURE,
+            "look" to LOOK, "diffuse_prep" to DIFFUSE_PREP, "diffuse_combine" to DIFFUSE_COMBINE, "haze" to HAZE, "edge_soft" to EDGE_SOFT,
         )
 }

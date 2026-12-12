@@ -11,6 +11,8 @@ data class ParamSpec(
     val default: Float,
     /** Integer-stepped parameters render as discrete choices (e.g. mirror mode). */
     val steps: Int = 0,
+    /** Kept out of the settings list because a dedicated editor shows it (curve points, tool order). */
+    val hidden: Boolean = false,
 ) {
     /** Discrete parameters (choices) are not keyframed. */
     val animatable: Boolean get() = steps == 0
@@ -235,6 +237,39 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
             ParamSpec("motionBlur", "Motion blur", 0f, 100f, 0f),
         ),
     ),
+    V_LOOKS("v_Looks", Looks.params()),
+    V_DIFFUSION(
+        "v_Diffusion",
+        listOf(
+            ParamSpec("size", "Size", 0f, 400f, 40f),
+            ParamSpec("strength", "Strength", 0f, 100f, 50f),
+            ParamSpec("highlights", "Highlights only", 0f, 100f, 0f),
+            ParamSpec("bias", "Highlights bias", 0f, 100f, 50f),
+            ParamSpec("brightness", "Brightness", -2f, 2f, 0f),
+            ParamSpec("tintHue", "Tint hue", 0f, 360f, 30f),
+            ParamSpec("tint", "Tint", 0f, 1f, 0f),
+        ),
+    ),
+    V_HAZE(
+        "v_Haze",
+        listOf(
+            ParamSpec("size", "Size", 0f, 400f, 40f),
+            ParamSpec("strength", "Strength", 0f, 100f, 50f),
+            ParamSpec("veil", "Veil", 0f, 100f, 50f),
+            ParamSpec("brightness", "Brightness", -4f, 2f, -1f),
+            ParamSpec("hazeHue", "Haze hue", 0f, 360f, 220f),
+            ParamSpec("hazeColor", "Haze color", 0f, 1f, 0f),
+        ),
+    ),
+    V_EDGE_SOFT(
+        "v_EdgeSoftness",
+        listOf(
+            ParamSpec("size", "Size", 0f, 200f, 30f),
+            ParamSpec("strength", "Strength", 0f, 100f, 100f),
+            ParamSpec("radius", "Radius", 0.2f, 2f, 1f),
+            ParamSpec("feather", "Feather", 0f, 1f, 0.5f),
+        ),
+    ),
 
     // endregion
     ;
@@ -258,7 +293,7 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
             "lightMode" -> listOf("Brighter", "Darker", "Both")
             "interp" -> listOf("Nearest", "Blend", "Motion")
             "sides" -> listOf("Circle") + (3..16).map { "$it sides" }
-            "motionBlur", "blurOn", "colorOn", "lightOn", "scaleOn", "slideOn" -> listOf("Off", "On")
+            "motionBlur", "blurOn", "colorOn", "lightOn", "scaleOn", "slideOn", "filterLuma" -> listOf("Off", "On")
             else -> null
         }
 
@@ -283,6 +318,8 @@ data class Effect(
     val keyframes: Map<String, List<Keyframe>> = emptyMap(),
     /** Set on a frame's resolved copy of a v_ warp effect: the transforms and gains to draw it with. Never saved. */
     @kotlinx.serialization.Transient val warp: WarpBake? = null,
+    /** Set on a frame's resolved copy of a v_Looks effect: its colour tools baked into a table. Never saved. */
+    @kotlinx.serialization.Transient val look: Looks.Bake? = null,
 ) {
     /** Static value of [key] (the value shown when it is not animated). */
     fun param(key: String): Float =
@@ -329,7 +366,11 @@ object EffectStack {
     fun resolveForFrame(stack: List<Effect>, localUs: Long, fps: Double, aspect: Float): List<Effect> =
         active(stack).filter { it.type != EffectType.V_RETIME }.map { e ->
             val r = e.resolvedAt(localUs)
-            if (MotionFx.usesWarp(e.type)) r.copy(warp = MotionFx.bake(e, localUs, fps, aspect)) else r
+            when {
+                MotionFx.usesWarp(e.type) -> r.copy(warp = MotionFx.bake(e, localUs, fps, aspect))
+                e.type == EffectType.V_LOOKS -> r.copy(look = Looks.bake(r))
+                else -> r
+            }
         }
 
     fun add(stack: List<Effect>, type: EffectType, id: String): List<Effect> = stack + Effect(id, type)

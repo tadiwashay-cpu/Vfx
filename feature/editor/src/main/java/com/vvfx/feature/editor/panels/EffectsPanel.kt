@@ -16,6 +16,7 @@ import com.vvfx.core.model.Clip
 import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.EffectType
+import com.vvfx.core.model.Looks
 import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.ParamSpec
@@ -92,6 +93,7 @@ class EffectsPanel(
     private var stackKey: String? = null
     private val paramRows = HashMap<String, PropertyRowView>()
     private val mirrorGroups = HashMap<String, ChipGroup>()
+    private val curveViews = HashMap<String, CurveView>()
     private val cards = HashMap<String, LinearLayout>()
     private val cardTitles = HashMap<String, android.widget.TextView>()
     private var selectedEffectId: String? = null
@@ -227,6 +229,7 @@ class EffectsPanel(
             else -> "$kfCount keyframe time${if (kfCount == 1) "" else "s"} · ◀ ▶ to jump"
         }
         effects.forEach { e ->
+            curveViews[e.id]?.takeIf { !it.isEditing }?.let { v -> Looks.curveChannels.forEach { v.set(it, Looks.curvePoints(e, it)) } }
             e.type.params.forEach { spec ->
                 paramRows["${e.id}/${spec.key}"]?.let { row ->
                     val property = e.property(spec.key)
@@ -311,6 +314,7 @@ class EffectsPanel(
         stackBox.removeAllViews()
         paramRows.clear()
         mirrorGroups.clear()
+        curveViews.clear()
         cards.clear()
         cardTitles.clear()
         if (effects.none { it.id == selectedEffectId }) selectedEffectId = effects.lastOrNull()?.id
@@ -350,9 +354,34 @@ class EffectsPanel(
         head.addView(context.iconButton(UiR.drawable.ic_delete, "Remove ${effect.type.label}") { vm.removeEffect(clipId, effect.id) })
         card.addView(head)
 
-        effect.type.params.forEach { spec -> card.addView(paramControl(clipId, effect, spec)) }
+        effect.type.params.filterNot { it.hidden }.forEach { spec -> card.addView(paramControl(clipId, effect, spec)) }
+        if (effect.type == EffectType.V_LOOKS) card.addView(curvesEditor(clipId, effect))
         card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         return card
+    }
+
+    /** v_Looks' curves: a channel switch and the curve itself. */
+    private fun curvesEditor(clipId: String, effect: Effect): View {
+        val box = context.vertical().apply { setPadding(0, dp(8), dp(12), 0) }
+        box.addView(context.sectionLabel("Curves"))
+        val curve = CurveView(context).apply {
+            Looks.curveChannels.forEach { set(it, Looks.curvePoints(effect, it)) }
+            onChange = { ch, pts, final ->
+                selectedEffectId = effect.id
+                vm.setEffectParams(clipId, effect.id, Looks.curveParams(ch, pts), final)
+            }
+        }
+        val names = listOf("Master", "Red", "Green", "Blue")
+        box.addView(
+            ChipGroup(context).apply {
+                isSingleLine = true
+                chipSpacingHorizontal = dp(6)
+                setChoices(names, 0) { i -> curve.channel = Looks.curveChannels[i] }
+            },
+        )
+        box.addView(curve, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        curveViews[effect.id] = curve
+        return box
     }
 
     private fun paramControl(clipId: String, effect: Effect, spec: ParamSpec): View {

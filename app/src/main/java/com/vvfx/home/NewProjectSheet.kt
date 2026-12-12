@@ -114,10 +114,10 @@ class NewProjectSheet(
     }
 
     private fun describe(canvas: Canvas): String = when (canvas) {
-        Canvas.PORTRAIT_9_16 -> "Reels, Shorts, TikTok"
-        Canvas.LANDSCAPE_16_9 -> "YouTube, TV"
-        Canvas.SQUARE_1_1 -> "Square feed post"
-        Canvas.PORTRAIT_4_5 -> "Portrait feed post"
-        Canvas.CINEMA_21_9 -> "Cinema widescreen"
+        Canvas.PORTRAIT_9_16 -> "Vertical"
+        Canvas.LANDSCAPE_16_9 -> "Widescreen"
+        Canvas.SQUARE_1_1 -> "Square"
+        Canvas.PORTRAIT_4_5 -> "Portrait"
+        Canvas.CINEMA_21_9 -> "Cinema"
     }
 }

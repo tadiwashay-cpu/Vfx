@@ -182,6 +182,12 @@ object Ffx {
                             out += readValue(x, m, d?.name.orEmpty(), d?.options.orEmpty())
                         }
                         "tdgp" -> readGroup(x, out)
+                        // Arbitrary data a plug-in keeps with the setting just read (e.g. a look).
+                        "aRbs" -> match?.let { m ->
+                            val i = out.indexOfLast { it.matchName == m }
+                            val blob = chunks(x.data + 4, x.end).firstOrNull { it.id == "aRbp" }
+                            if (i >= 0 && blob != null) out[i] = out[i].copy(data = b.copyOfRange(blob.data, blob.end))
+                        }
                     }
                 }
             }
@@ -280,6 +286,8 @@ data class FfxParam(
     val options: List<String> = emptyList(),
     val min: Double? = null,
     val max: Double? = null,
+    /** A plug-in's own data stored with this setting (Magic Bullet Looks keeps its whole look here). */
+    val data: ByteArray? = null,
 ) {
     val value: Double? get() = keys.firstOrNull()?.value ?: values.firstOrNull()
     val isAnimated: Boolean get() = keys.isNotEmpty()

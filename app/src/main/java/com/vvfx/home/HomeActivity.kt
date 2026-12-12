@@ -1,5 +1,9 @@
 package com.vvfx.home
 
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -22,6 +26,7 @@ import com.vvfx.core.model.ProjectSummary
 import com.vvfx.core.ui.dp
 import com.vvfx.core.ui.pressScale
 import com.vvfx.feature.editor.EditorActivity
+import com.vvfx.feature.editor.EditorViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 
@@ -30,6 +35,9 @@ import kotlinx.coroutines.launch
 class HomeActivity : AppCompatActivity() {
 
     private val vm: HomeViewModel by viewModels()
+
+    /** Videos shared to VVFX, waiting for their new project to be created. */
+    private var pendingImport: ArrayList<Uri>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,13 +85,66 @@ class HomeActivity : AppCompatActivity() {
                     }
                 }
                 launch {
-                    vm.open.collect { id -> startActivity(EditorActivity.intent(this@HomeActivity, id)) }
+                    vm.open.collect { id -> openEditor(id) }
                 }
             }
         }
+        if (savedInstanceState == null) handleShare(intent)
+        else pendingImport = savedInstanceState.uris(KEY_PENDING)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingImport?.let { outState.putParcelableArrayList(KEY_PENDING, it) }
+    }
+
+    /** Videos shared from another app start a new project: same settings sheet, then the editor imports them. */
+    private fun handleShare(intent: Intent?) {
+        val uris = sharedUris(intent ?: return)
+        if (uris.isEmpty()) return
+        pendingImport = ArrayList(uris)
+        NewProjectSheet(this, vm.defaultName()) { name, canvas, fps -> vm.create(name, canvas, fps) }.apply {
+            setOnCancelListener { pendingImport = null }
+        }.show()
+    }
+
+    private fun sharedUris(intent: Intent): List<Uri> = when (intent.action) {
+        Intent.ACTION_SEND -> listOfNotNull(intent.stream())
+        Intent.ACTION_SEND_MULTIPLE -> intent.streams()
+        else -> emptyList()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun Intent.stream(): Uri? =
+        if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else getParcelableExtra(Intent.EXTRA_STREAM)
+
+    @Suppress("DEPRECATION")
+    private fun Intent.streams(): List<Uri> =
+        (if (Build.VERSION.SDK_INT >= 33) getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else getParcelableArrayListExtra(Intent.EXTRA_STREAM)).orEmpty()
+
+    @Suppress("DEPRECATION")
+    private fun Bundle.uris(key: String): ArrayList<Uri>? =
+        if (Build.VERSION.SDK_INT >= 33) getParcelableArrayList(key, Uri::class.java) else getParcelableArrayList(key)
+
+    private fun openEditor(id: String) {
+        val intent = EditorActivity.intent(this, id)
+        pendingImport?.let { uris ->
+            intent.putParcelableArrayListExtra(EditorViewModel.EXTRA_IMPORT, uris)
+            // Pass on read access to the shared files.
+            intent.clipData = ClipData.newRawUri("", uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        pendingImport = null
+        startActivity(intent)
     }
 
     private fun showNewProject() {
+        pendingImport = null
         NewProjectSheet(this, vm.defaultName()) { name, canvas, fps -> vm.create(name, canvas, fps) }.show()
     }
 
@@ -130,5 +191,9 @@ class HomeActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ -> vm.delete(project.id) }
             .show()
+    }
+
+    private companion object {
+        const val KEY_PENDING = "pendingImport"
     }
 }

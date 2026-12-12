@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">VVFX</string>
     <string name="new_project">New project</string>
+    <string name="share_new_project">New VVFX project</string>
     <string name="recent_projects">Recent</string>
     <string name="empty_title">No projects yet</string>
     <string name="empty_body">Start a project to import video, grade it, add titles and export.</string>

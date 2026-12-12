@@ -111,7 +111,8 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var selectTool: ToolButton
     private var shownPath: List<String>? = null
     private lateinit var visuals: EditorVisuals
-    private lateinit var panels: Map<PanelKind, EditorPanel>
+    /** Panels built so far; each is built the first time it opens, which keeps opening the editor quick. */
+    private val panels = LinkedHashMap<PanelKind, EditorPanel>()
 
     /** Tool buttons that light up while their panel is open. */
     private val panelTools = mutableMapOf<PanelKind, ToolButton>()
@@ -315,40 +316,6 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun setupPanels() {
-        panels = mapOf(
-            PanelKind.PROPERTIES to PropertiesPanel(
-                this,
-                vm,
-                onEditText = ::showTextEditor,
-                onRenameClip = ::showRenameClipDialog,
-                onEditBookmark = ::showBookmarkEditor,
-                onRenameComp = ::showRenameCompDialog,
-            ),
-            PanelKind.EFFECTS to EffectsPanel(
-                this,
-                vm,
-                onImportPreset = { pickPreset.launch(arrayOf("*/*")) },
-                onShowPresetLog = ::showPresetLog,
-                onOpenSavedPreset = { saved ->
-                    lifecycleScope.launch {
-                        vm.readSavedPreset(saved.id)
-                            .onSuccess { showPresetDialog(it, saved.name) }
-                            .onFailure { message("Couldn't open ${saved.name}") }
-                    }
-                },
-                onSavedPresetMenu = ::showSavedPresetMenu,
-            ),
-            PanelKind.COLOR to ColorPanel(this, vm) { clipId ->
-                lutTarget = clipId
-                pickLut.launch(arrayOf("*/*"))
-            },
-            PanelKind.AUDIO to AudioPanel(this, vm) { pickAudio.launch(arrayOf("audio/*")) },
-            PanelKind.GRAPH to GraphPanel(this, vm),
-        )
-        panels.values.forEach { panel ->
-            panel.visibility = View.GONE
-            panelContainer.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
         findViewById<ImageButton>(R.id.panelClose).apply {
             pressScale()
             setOnClickListener { vm.closePanel() }
@@ -578,13 +545,50 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
+    private fun panel(kind: PanelKind): EditorPanel = panels.getOrPut(kind) {
+        val panel = when (kind) {
+            PanelKind.PROPERTIES -> PropertiesPanel(
+                this,
+                vm,
+                onEditText = ::showTextEditor,
+                onRenameClip = ::showRenameClipDialog,
+                onEditBookmark = ::showBookmarkEditor,
+                onRenameComp = ::showRenameCompDialog,
+            )
+            PanelKind.EFFECTS -> EffectsPanel(
+                this,
+                vm,
+                onImportPreset = { pickPreset.launch(arrayOf("*/*")) },
+                onShowPresetLog = ::showPresetLog,
+                onOpenSavedPreset = { saved ->
+                    lifecycleScope.launch {
+                        vm.readSavedPreset(saved.id)
+                            .onSuccess { showPresetDialog(it, saved.name) }
+                            .onFailure { message("Couldn't open ${saved.name}") }
+                    }
+                },
+                onSavedPresetMenu = ::showSavedPresetMenu,
+            ).also { it.setSavedPresets(vm.savedPresets.value) }
+            PanelKind.COLOR -> ColorPanel(this, vm) { clipId ->
+                lutTarget = clipId
+                pickLut.launch(arrayOf("*/*"))
+            }
+            PanelKind.AUDIO -> AudioPanel(this, vm) { pickAudio.launch(arrayOf("audio/*")) }
+            PanelKind.GRAPH -> GraphPanel(this, vm)
+        }
+        panel.visibility = View.GONE
+        panelContainer.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        panel
+    }
+
     /** Shows the requested panel (or the tool bar) and keeps the closing panel visible while it slides away. */
     private fun syncPanel(s: EditorState) {
         val kind = s.panel
         if (kind != null && kind != shownPanel) {
             shownPanel = kind
+            val showing = panel(kind)
             panels.forEach { (k, v) -> v.visibility = if (k == kind) View.VISIBLE else View.GONE }
-            panels[kind]?.bind(s, vm.positionUs)
+            showing.bind(s, vm.positionUs)
         }
         panelTools.forEach { (k, b) -> b.active = k == kind }
         closePanelOnBack.isEnabled = kind != null
