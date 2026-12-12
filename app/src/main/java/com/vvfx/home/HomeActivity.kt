@@ -28,6 +28,7 @@ import com.vvfx.R
 import com.vvfx.core.model.ProjectSummary
 import com.vvfx.core.model.VfxFile
 import com.vvfx.core.ui.dp
+import com.vvfx.core.ui.launchOrSay
 import com.vvfx.core.ui.pressScale
 import com.vvfx.feature.editor.EditorActivity
 import com.vvfx.feature.editor.EditorViewModel
@@ -95,7 +96,7 @@ class HomeActivity : AppCompatActivity() {
         newProject.setOnClickListener { showNewProject() }
         findViewById<View>(R.id.openFile).apply {
             pressScale()
-            setOnClickListener { openVfx.launch(arrayOf("*/*")) }
+            setOnClickListener { openVfx.launchOrSay(this@HomeActivity, arrayOf("*/*")) }
         }
 
         lifecycleScope.launch {
@@ -217,7 +218,7 @@ class HomeActivity : AppCompatActivity() {
                     3 -> vm.share(project)
                     4 -> {
                         pendingSaveId = project.id
-                        saveVfx.launch(vm.fileName(project))
+                        saveVfx.launchOrSay(this@HomeActivity, vm.fileName(project))
                     }
                     5 -> vm.checkMedia(project)
                 }
@@ -290,7 +291,7 @@ class HomeActivity : AppCompatActivity() {
             .setNegativeButton("Later", null)
             .setPositiveButton("Pick files") { _, _ ->
                 relinkTarget = e.projectId to e.name
-                pickMedia.launch(arrayOf("video/*", "audio/*"))
+                pickMedia.launchOrSay(this, arrayOf("video/*", "audio/*"))
             }
             .show()
     }

@@ -56,6 +56,7 @@ import com.vvfx.core.ui.ToolButton
 import com.vvfx.core.ui.VvfxColors
 import com.vvfx.core.ui.VvfxEase
 import com.vvfx.core.ui.dp
+import com.vvfx.core.ui.launchOrSay
 import com.vvfx.core.ui.pressScale
 import com.vvfx.feature.editor.panels.AudioPanel
 import com.vvfx.feature.editor.panels.ColorPanel
@@ -370,7 +371,7 @@ class EditorActivity : AppCompatActivity() {
         }
         tool(UiR.drawable.ic_film, "Media") { launchMediaPicker() }
         tool(UiR.drawable.ic_overlay, "Overlay") {
-            pickOverlay.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            pickOverlay.launchOrSay(this, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
         }
         panelTools[PanelKind.AUDIO] = tool(UiR.drawable.ic_audio, "Audio") { vm.openPanel(PanelKind.AUDIO) }
         tool(UiR.drawable.ic_text, "Text") {
@@ -569,7 +570,7 @@ class EditorActivity : AppCompatActivity() {
             PanelKind.EFFECTS -> EffectsPanel(
                 this,
                 vm,
-                onImportPreset = { pickPreset.launch(arrayOf("*/*")) },
+                onImportPreset = { pickPreset.launchOrSay(this, arrayOf("*/*")) },
                 onShowPresetLog = ::showPresetLog,
                 onOpenSavedPreset = { saved ->
                     lifecycleScope.launch {
@@ -582,9 +583,9 @@ class EditorActivity : AppCompatActivity() {
             ).also { it.setSavedPresets(vm.savedPresets.value) }
             PanelKind.COLOR -> ColorPanel(this, vm) { clipId ->
                 lutTarget = clipId
-                pickLut.launch(arrayOf("*/*"))
+                pickLut.launchOrSay(this, arrayOf("*/*"))
             }
-            PanelKind.AUDIO -> AudioPanel(this, vm) { pickAudio.launch(arrayOf("audio/*")) }
+            PanelKind.AUDIO -> AudioPanel(this, vm) { pickAudio.launchOrSay(this, arrayOf("audio/*")) }
             PanelKind.GRAPH -> GraphPanel(this, vm)
         }
         panel.visibility = View.GONE
@@ -735,7 +736,7 @@ class EditorActivity : AppCompatActivity() {
     // region Dialogs and menus ------------------------------------------------------------------------------
 
     private fun launchMediaPicker() {
-        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        pickMedia.launchOrSay(this, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
     }
 
     private fun showLayerMenu(layerId: String) {
