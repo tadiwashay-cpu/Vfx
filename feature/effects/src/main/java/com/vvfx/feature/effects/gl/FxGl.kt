@@ -65,6 +65,12 @@ internal class FxProgram(vertexSource: String, fragmentSource: String) {
         if (l >= 0 && count > 0) GLES20.glUniform3fv(l, count, values, 0)
     }
 
+    /** Sets the first [count] elements of a `vec4` array uniform from [values] (4 floats each). */
+    fun set4fv(name: String, values: FloatArray, count: Int) {
+        val l = location(name)
+        if (l >= 0 && count > 0) GLES20.glUniform4fv(l, count, values, 0)
+    }
+
     fun setMat3(name: String, columnMajor: FloatArray) {
         val l = location(name)
         if (l >= 0) GLES20.glUniformMatrix3fv(l, 1, false, columnMajor, 0)

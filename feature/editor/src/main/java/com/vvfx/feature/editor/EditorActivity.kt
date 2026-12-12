@@ -464,6 +464,17 @@ class EditorActivity : AppCompatActivity() {
             override fun onDoubleTapClip(clipId: String) {
                 if (vm.project?.clip(clipId) is CompClip) vm.openComp(clipId) else showTextEditor(clipId)
             }
+
+            override fun onMaskPathChanged(clipId: String, maskId: String, path: com.vvfx.core.model.MaskPath, final: Boolean) =
+                vm.setMaskPath(clipId, maskId, path, final)
+
+            override fun onMaskVertexInserted(clipId: String, maskId: String, segment: Int, t: Float) =
+                vm.insertMaskVertex(clipId, maskId, segment, t)
+
+            override fun onMaskVertexDeleted(clipId: String, maskId: String, index: Int) =
+                vm.deleteMaskVertex(clipId, maskId, index)
+
+            override fun onMaskTapOutside() = vm.finishMaskEditing()
         }
     }
 
@@ -642,7 +653,7 @@ class EditorActivity : AppCompatActivity() {
         timeline.graphLayerId = if (s.panel == PanelKind.GRAPH) s.graphLayerId else null
         val pos = vm.positionUs
         preview.setTransformMode(s.transformMode)
-        preview.bind(p, pos, s.selectedClipId)
+        preview.bind(p, pos, s.selectedClipId, maskEditing(s))
         durationText.text = TimeFormat.timecode(p.durationUs, p.fps)
         val hasSelection = s.selectedClip != null
         selectionTools.forEach { it.isEnabled = hasSelection }
@@ -702,12 +713,15 @@ class EditorActivity : AppCompatActivity() {
         compPathScroll.post { compPathScroll.fullScroll(View.FOCUS_RIGHT) }
     }
 
+    private fun maskEditing(s: EditorState): TransformOverlayView.MaskEditing? =
+        s.maskId?.let { m -> s.selectedClipId?.let { TransformOverlayView.MaskEditing(it, m, s.maskPen) } }
+
     private fun onPosition(us: Long) {
         val s = vm.state.value
         val p = s.project ?: return
         timeline.setPosition(us)
         timecode.text = TimeFormat.timecode(us, p.fps)
-        preview.bind(p, us, s.selectedClipId)
+        preview.bind(p, us, s.selectedClipId, maskEditing(s))
         // Keyframe indicators and the grade target follow the playhead; refresh at ~10 Hz.
         val now = android.os.SystemClock.uptimeMillis()
         if (shownPanel != null && (!vm.player.isPlaying.value || now - lastPanelBindMs > PANEL_REFRESH_MS)) {

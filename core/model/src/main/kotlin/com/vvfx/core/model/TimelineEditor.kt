@@ -204,6 +204,7 @@ object TimelineEditor {
                     startUs = start,
                     transform = clip.transform.map { it.shiftedAndClipped(-deltaIn, newDuration) },
                     effects = EffectStack.shiftedAndClipped(clip.effects, -deltaIn, newDuration),
+                    masks = Masks.shiftedAndClipped(clip.masks, -deltaIn, newDuration),
                 )
             }
             is AudioClip -> trimSource(clip, edge, edgeTimelineUs, clip.sourceDurationUs, ripple = false).let { (inUs, outUs, start) ->
@@ -218,6 +219,7 @@ object TimelineEditor {
                     startUs = start,
                     transform = clip.transform.map { it.shiftedAndClipped(-deltaIn, newDuration) },
                     effects = EffectStack.shiftedAndClipped(clip.effects, -deltaIn, newDuration),
+                    masks = Masks.shiftedAndClipped(clip.masks, -deltaIn, newDuration),
                 )
             }
             is TextClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) ->
@@ -225,7 +227,12 @@ object TimelineEditor {
                 clip.copy(startUs = start, durationUs = dur, transform = clip.transform.map { it.shiftedAndClipped(-delta, dur) })
             }
             is EffectClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) ->
-                clip.copy(startUs = start, durationUs = dur, effects = EffectStack.shiftedAndClipped(clip.effects, -(start - clip.startUs), dur))
+                clip.copy(
+                    startUs = start,
+                    durationUs = dur,
+                    effects = EffectStack.shiftedAndClipped(clip.effects, -(start - clip.startUs), dur),
+                    masks = Masks.shiftedAndClipped(clip.masks, -(start - clip.startUs), dur),
+                )
             }
             is NullClip -> trimFree(clip, edge, edgeTimelineUs).let { (start, dur) ->
                 val delta = start - clip.startUs
@@ -299,6 +306,7 @@ object TimelineEditor {
                 c.copy(
                     transform = clip.transform.map { it.timeScaled(factor, dur) },
                     effects = EffectStack.timeScaled(clip.effects, factor, dur),
+                    masks = Masks.timeScaled(clip.masks, factor, dur),
                     fadeInUs = clip.fadeInUs.coerceAtMost(dur),
                     fadeOutUs = clip.fadeOutUs.coerceAtMost(dur),
                 )
@@ -357,6 +365,7 @@ object TimelineEditor {
                 fadeOutUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(0, offset) },
                 effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset),
+                masks = Masks.shiftedAndClipped(clip.masks, 0, offset),
             ) to clip.copy(
                 id = rightId,
                 startUs = atUs,
@@ -364,6 +373,7 @@ object TimelineEditor {
                 fadeInUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) },
                 effects = EffectStack.withFreshIds(EffectStack.shiftedAndClipped(clip.effects, -offset, clip.durationUs - offset), newId),
+                masks = Masks.withFreshIds(Masks.shiftedAndClipped(clip.masks, -offset, clip.durationUs - offset), newId),
             )
             is AudioClip -> clip.copy(trimOutUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed), fadeOutUs = 0) to
                 clip.copy(id = rightId, startUs = atUs, trimInUs = clip.trimInUs + Speed.sourceSpan(offset, clip.speed), fadeInUs = 0)
@@ -372,6 +382,7 @@ object TimelineEditor {
                 fadeOutUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(0, offset) },
                 effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset),
+                masks = Masks.shiftedAndClipped(clip.masks, 0, offset),
             ) to clip.copy(
                 id = rightId,
                 startUs = atUs,
@@ -379,15 +390,21 @@ object TimelineEditor {
                 fadeInUs = 0,
                 transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) },
                 effects = EffectStack.withFreshIds(EffectStack.shiftedAndClipped(clip.effects, -offset, clip.durationUs - offset), newId),
+                masks = Masks.withFreshIds(Masks.shiftedAndClipped(clip.masks, -offset, clip.durationUs - offset), newId),
             )
             is TextClip -> clip.copy(durationUs = offset, transform = clip.transform.map { it.shiftedAndClipped(0, offset) }) to
                 clip.copy(id = rightId, startUs = atUs, durationUs = clip.durationUs - offset, transform = clip.transform.map { it.shiftedAndClipped(-offset, clip.durationUs - offset) })
-            is EffectClip -> clip.copy(durationUs = offset, effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset)) to
+            is EffectClip -> clip.copy(
+                durationUs = offset,
+                effects = EffectStack.shiftedAndClipped(clip.effects, 0, offset),
+                masks = Masks.shiftedAndClipped(clip.masks, 0, offset),
+            ) to
                 clip.copy(
                     id = rightId,
                     startUs = atUs,
                     durationUs = clip.durationUs - offset,
                     effects = EffectStack.withFreshIds(EffectStack.shiftedAndClipped(clip.effects, -offset, clip.durationUs - offset), newId),
+                    masks = Masks.withFreshIds(Masks.shiftedAndClipped(clip.masks, -offset, clip.durationUs - offset), newId),
                 )
             is NullClip -> return project to null
         }
@@ -416,12 +433,12 @@ object TimelineEditor {
         val clip = layer.clips.first { it.id == clipId }
         val id = newId()
         val copy: Clip = when (clip) {
-            is MediaClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
+            is MediaClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId), masks = Masks.withFreshIds(clip.masks, newId))
             is AudioClip -> clip.copy(id = id, startUs = clip.endUs)
             is TextClip -> clip.copy(id = id, startUs = clip.endUs)
-            is EffectClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
+            is EffectClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId), masks = Masks.withFreshIds(clip.masks, newId))
             is NullClip -> clip.copy(id = id, startUs = clip.endUs, name = "${clip.name} copy")
-            is CompClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId))
+            is CompClip -> clip.copy(id = id, startUs = clip.endUs, effects = EffectStack.withFreshIds(clip.effects, newId), masks = Masks.withFreshIds(clip.masks, newId))
         }
         if (layer.isMain) {
             val sorted = layer.clips.sortedBy { it.startUs }.toMutableList()

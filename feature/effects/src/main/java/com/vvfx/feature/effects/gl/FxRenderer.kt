@@ -19,6 +19,7 @@ import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.FrameRecipe
 import com.vvfx.core.model.Looks
+import com.vvfx.core.model.MaskDraw
 import com.vvfx.core.model.MotionFx
 import com.vvfx.core.model.OverlayDraw
 import com.vvfx.core.model.TextDraw
@@ -77,14 +78,28 @@ internal class FxRenderer(
         FISHEYE(FxShaders.FISHEYE), SQUEEZE(FxShaders.SQUEEZE), BULGE(FxShaders.BULGE), TWIRL(FxShaders.TWIRL),
         WAVES(FxShaders.WAVES), RIPPLE(FxShaders.RIPPLE), CIRCLE_WIPE(FxShaders.CIRCLE_WIPE),
         LINEAR_WIPE(FxShaders.LINEAR_WIPE), SCRATCHES(FxShaders.SCRATCHES), SLICE_SHIFT(FxShaders.SLICE_SHIFT),
+        MASK(FxShaders.MASK), MASK_MIX(FxShaders.MASK_MIX),
     }
 
     /**
      * One pass: reads [inputs], writes register [output]. Register 0 is the incoming frame, positive
      * registers are earlier passes' results and negative ones are textures held elsewhere
-     * ([externals]), such as blended source frames. Overlay placement reads none.
+     * ([externals]), such as blended source frames. Overlay placement reads none. A step with a
+     * [fixed] target draws into it instead of a pooled one (a mask kept between frames).
      */
-    private class Step(val kind: Kind, val inputs: IntArray, val output: Int, val setup: (FxProgram, IntArray) -> Unit)
+    private class Step(
+        val kind: Kind,
+        val inputs: IntArray,
+        val output: Int,
+        val fixed: RenderTarget? = null,
+        val setup: (FxProgram, IntArray) -> Unit,
+    )
+
+    /** A layer's masks drawn over its frame, kept while they stay the same. */
+    private class MaskEntry(val target: RenderTarget) {
+        var key: Any? = null
+        var lastUsed = 0L
+    }
 
     private val appContext = context.applicationContext
     private val lutStore = LutStore.get(context)
@@ -110,6 +125,8 @@ internal class FxRenderer(
     private val savedFbo = IntArray(1)
     /** Small target the finished frame is copied into for the scopes. */
     private var scopeTarget: RenderTarget? = null
+    /** Masks per layer (by clip path), redrawn only when they change. */
+    private val maskCache = HashMap<String, MaskEntry>()
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth
@@ -136,6 +153,8 @@ internal class FxRenderer(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GlUtil.checkGlError()
         } catch (e: Exception) {
+            // A frame that failed may have left a mask half drawn.
+            maskCache.values.forEach { it.key = null }
             throw VideoFrameProcessingException(e, presentationTimeUs)
         }
     }
@@ -163,6 +182,8 @@ internal class FxRenderer(
             blender.release()
             scopeTarget?.delete()
             scopeTarget = null
+            maskCache.values.forEach { it.target.delete() }
+            maskCache.clear()
             if (dummyTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(dummyTexture), 0)
             dummyTexture = 0
         } catch (e: Exception) {
@@ -212,9 +233,10 @@ internal class FxRenderer(
             // Nothing on a composition's main layer here: start from transparent.
             cur = external(fallbackTexture())
         } else {
+            val mask = masks(steps, "m:" + recipe.instanceKey + recipe.clipId, recipe.masks, contentHalfW / scale * 2f, contentHalfH / scale * 2f, reg)
             cur = reg()
             val flattenNow = !nested && recipe.effects.isEmpty()
-            steps += gradeStep(mainInput, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow)
+            steps += gradeStep(mainInput, cur, recipe.grade, mainInverse, mainOpacity, contentHalfW, contentHalfH, recipe.transform.scale, flattenNow, mask)
             if (recipe.effects.isNotEmpty()) {
                 cur = appendEffects(steps, recipe.effects, cur, scale, time, reg)
                 if (!nested) {
@@ -236,22 +258,24 @@ internal class FxRenderer(
                 o.frameBlend != FrameBlend.OFF -> blendedFrame(steps, o.clipId, o.uri, o.sourceUs, o.frameBlend, o.width, o.height, reg)
                 else -> null
             }
+            val mask = masks(steps, "o:" + o.clipId, o.masks, fitHalfW / scale * 2f, fitHalfH / scale * 2f, reg)
             val layer = if (made != null) {
                 // Made here, canvas-sized like a main-clip frame, so the grade pass places it,
                 // on a transparent layer.
-                reg().also { steps += gradeStep(made, it, o.grade, inverse, 1f, fitHalfW, fitHalfH, t.scale, flatten = false) }
+                reg().also { steps += gradeStep(made, it, o.grade, inverse, 1f, fitHalfW, fitHalfH, t.scale, flatten = false, mask = mask) }
             } else {
                 if (o.comp != null) continue
                 val decoder = overlayFrame(o) ?: continue
                 val texId = decoder.textureId
                 val st = decoder.transform.copyOf()
                 reg().also { out ->
-                    steps += Step(Kind.PLACE_OES, IntArray(0), out) { p, _ ->
+                    steps += Step(Kind.PLACE_OES, if (mask != null) intArrayOf(mask) else IntArray(0), out) { p, inputs ->
                         p.bindExternalTexture("uTex", 0, texId)
                         p.setMat4("uSt", st)
                         p.set2f("uFitHalf", fitHalfW, fitHalfH)
                         p.set1f("uScale", t.scale)
                         setGrade(p, o.grade, inverse, 1f, fallbackTexture())
+                        setMask(p, inputs.getOrNull(0))
                     }
                 }
             }
@@ -268,13 +292,24 @@ internal class FxRenderer(
         }
 
         // 4. Adjustment layers in stacking order (inside a composition they act on it alone).
-        for (adj in recipe.adjustments) {
+        recipe.adjustments.forEachIndexed { i, adj ->
+            val before = cur
+            val mask = masks(steps, "a:" + recipe.instanceKey + i, adj.masks, width / scale, height / scale, reg)
             if (!adj.grade.isIdentity) {
                 val out = reg()
                 steps += gradeStep(cur, out, adj.grade, IDENTITY_ROWS, 1f, width / 2f, height / 2f, 1f, flatten = !nested)
                 cur = out
             }
             cur = appendEffects(steps, adj.effects, cur, scale, time, reg)
+            if (mask != null && cur != before) {
+                // Masked: the frame before the layer outside its masks.
+                val out = reg()
+                steps += Step(Kind.MASK_MIX, intArrayOf(before, cur, mask), out) { p, inputs ->
+                    p.bindTexture("uAfter", 1, inputs[1])
+                    p.bindTexture("uMask", 2, inputs[2])
+                }
+                cur = out
+            }
         }
 
         // 5. Text.
@@ -361,11 +396,81 @@ internal class FxRenderer(
         contentHalfH: Float,
         clipScale: Float,
         flatten: Boolean,
-    ): Step = Step(Kind.GRADE, intArrayOf(input), output) { p, inputs ->
+        mask: Int? = null,
+    ): Step = Step(Kind.GRADE, if (mask != null) intArrayOf(input, mask) else intArrayOf(input), output) { p, inputs ->
         setGrade(p, grade, inverse, opacity, inputs[0])
         p.set2f("uContentHalf", contentHalfW, contentHalfH)
         p.set1f("uScale", clipScale.coerceAtLeast(0.01f))
         p.set1f("uFlatten", if (flatten) 1f else 0f)
+        setMask(p, inputs.getOrNull(1))
+    }
+
+    /** Binds a layer's mask texture to `uMask` (unit 2), or a placeholder with the mask off. */
+    private fun setMask(p: FxProgram, maskTex: Int?) {
+        p.bindTexture("uMask", 2, maskTex ?: fallbackTexture())
+        p.set1f("uMaskOn", if (maskTex != null) 1f else 0f)
+    }
+
+    /**
+     * The register holding a layer's [draws] combined, drawn over its own frame (y up), or null
+     * without masks. [refW] x [refH] is the layer's size in reference pixels (1080 on the canvas's
+     * short side), the unit of feather and expansion. The result is kept for the layer under [key]
+     * and redrawn only when the masks change.
+     */
+    private fun masks(steps: MutableList<Step>, key: String, draws: List<MaskDraw>, refW: Float, refH: Float, reg: () -> Int): Int? {
+        if (draws.isEmpty()) return null
+        val cacheKey = listOf(draws, refW, refH, width, height)
+        var entry = maskCache[key]
+        if (entry != null && (entry.target.width != width || entry.target.height != height)) {
+            entry.target.delete()
+            maskCache.remove(key)
+            entry = null
+        }
+        if (entry == null) {
+            entry = MaskEntry(RenderTarget.create(width, height, false))
+            maskCache[key] = entry
+        }
+        entry.lastUsed = frameCounter
+        if (entry.key == cacheKey) return external(entry.target.textureId)
+        val start = com.vvfx.core.model.Masks.startValue(draws.first().mode)
+        var acc = external(fallbackTexture())
+        draws.forEachIndexed { i, d ->
+            val segs = FloatArray(MASK_SEGMENTS * 4)
+            val count = min(d.segmentCount, MASK_SEGMENTS)
+            var l = Float.MAX_VALUE
+            var b = Float.MAX_VALUE
+            var r = -Float.MAX_VALUE
+            var t = -Float.MAX_VALUE
+            for (k in 0 until count) {
+                for (e in 0..1) {
+                    val x = d.segments[k * 4 + e * 2] * refW
+                    // The model's y runs down; the mask is drawn with y up.
+                    val y = (1f - d.segments[k * 4 + e * 2 + 1]) * refH
+                    segs[k * 4 + e * 2] = x
+                    segs[k * 4 + e * 2 + 1] = y
+                    l = min(l, x); r = maxOf(r, x); b = min(b, y); t = maxOf(t, y)
+                }
+            }
+            val grow = maxOf(d.feather, 1f) / 2f + maxOf(d.expansion, 0f) + 1f
+            val first = i == 0
+            val out = reg()
+            steps += Step(Kind.MASK, intArrayOf(acc), out, fixed = if (i == draws.lastIndex) entry.target else null) { p, _ ->
+                p.set4fv("uSeg", segs, count)
+                p.set1f("uCount", count.toFloat())
+                p.set2f("uRef", refW, refH)
+                p.set4f("uBounds", l - grow, b - grow, r + grow, t + grow)
+                p.set1f("uMode", d.mode.ordinal.toFloat())
+                p.set1f("uInvert", if (d.inverted) 1f else 0f)
+                p.set1f("uOpacity", d.opacity)
+                p.set1f("uFeather", d.feather)
+                p.set1f("uExpand", d.expansion)
+                p.set1f("uFirst", if (first) 1f else 0f)
+                p.set1f("uStart", start)
+            }
+            acc = out
+        }
+        entry.key = cacheKey
+        return acc
     }
 
     /** Inverse transform rows for the shaders' `uRows`: one pair per motion blur sample, or one pair. */
@@ -822,6 +927,8 @@ internal class FxRenderer(
         val lastUse = HashMap<Int, Int>()
         steps.forEachIndexed { i, s -> s.inputs.forEach { lastUse[it] = i } }
         val registers = HashMap<Int, RenderTarget>()
+        // Targets kept between frames: read like any register, never returned to the pool.
+        val fixed = HashSet<Int>()
         steps.forEachIndexed { i, step ->
             val isFinal = i == steps.lastIndex
             val inputTex = IntArray(step.inputs.size) { k ->
@@ -835,15 +942,22 @@ internal class FxRenderer(
             if (isFinal) {
                 scopeListener?.let { copyForScopes(inputTex[0], it) }
                 runStep(step, inputTex, finalPass = true)
+            } else if (step.fixed != null) {
+                GlUtil.focusFramebufferUsingCurrentContext(step.fixed.fboId, step.fixed.width, step.fixed.height)
+                runStep(step, inputTex, finalPass = false)
+                registers[step.output] = step.fixed
+                fixed += step.output
             } else {
                 val target = targets.acquire()
                 GlUtil.focusFramebufferUsingCurrentContext(target.fboId, width, height)
                 runStep(step, inputTex, finalPass = false)
                 registers[step.output] = target
             }
-            step.inputs.forEach { r -> if (r > 0 && lastUse[r] == i) registers.remove(r)?.let(targets::recycle) }
+            step.inputs.forEach { r ->
+                if (r > 0 && lastUse[r] == i) registers.remove(r)?.let { if (r !in fixed) targets.recycle(it) }
+            }
         }
-        registers.values.forEach(targets::recycle)
+        registers.forEach { (r, t) -> if (r !in fixed) targets.recycle(t) }
     }
 
     /** Draws [texId] into a small target, reads it back (top row first) and hands it to [listener]. */
@@ -876,7 +990,8 @@ internal class FxRenderer(
         if (finalPass) GlUtil.focusFramebufferUsingCurrentContext(savedFbo[0], width, height)
         val program = programs.getOrPut(step.kind) { FxProgram(FxShaders.VERTEX, step.kind.source) }
         program.use()
-        if (inputTex.isNotEmpty()) program.bindTexture("uTex", 0, inputTex[0])
+        // Overlay placement's uTex is the decoder's external texture, bound by the step.
+        if (inputTex.isNotEmpty() && step.kind != Kind.PLACE_OES) program.bindTexture("uTex", 0, inputTex[0])
         step.setup(program, inputTex)
         program.drawQuad()
     }
@@ -975,6 +1090,9 @@ internal class FxRenderer(
 
     private fun evictIdleDecoders() {
         blender.evictIdle(frameCounter, IDLE_FRAMES)
+        if (maskCache.isNotEmpty()) {
+            maskCache.filter { frameCounter - it.value.lastUsed > IDLE_FRAMES }.keys.forEach { k -> maskCache.remove(k)?.target?.delete() }
+        }
         if (textTextures.size > 1) {
             textLastUsed.filter { (k, used) -> k.isNotEmpty() && frameCounter - used > IDLE_FRAMES }.keys.forEach { k ->
                 textTextures.remove(k)?.release()
@@ -1018,6 +1136,8 @@ internal class FxRenderer(
         const val TAG = "FxRenderer"
         /** Matches the `uRows[32]` array size in the shaders. */
         const val MAX_MOTION_SAMPLES = 16
+        /** Matches the `uSeg[96]` array size in the mask shader. */
+        const val MASK_SEGMENTS = com.vvfx.core.model.Masks.MAX_SEGMENTS
 
         /** Looks tables kept on the GPU; far more than one frame uses, so none is freed mid-frame. */
         const val MAX_LOOK_TEXTURES = 12

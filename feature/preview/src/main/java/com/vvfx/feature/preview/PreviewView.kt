@@ -74,14 +74,14 @@ class PreviewView @JvmOverloads constructor(
         transformButton.contentDescription = if (on) "Transform mode on" else "Transform mode off"
     }
 
-    fun bind(project: Project?, positionUs: Long, selectedClipId: String?) {
+    fun bind(project: Project?, positionUs: Long, selectedClipId: String?, maskEditing: TransformOverlayView.MaskEditing? = null) {
         val newAspect = project?.canvas?.aspect ?: aspect
         if (newAspect != aspect) {
             aspect = newAspect
             requestLayout()
         }
         emptyLabel.visibility = if (project == null || project.mainLayer.clips.isEmpty()) VISIBLE else GONE
-        overlay.bind(project, positionUs, selectedClipId)
+        overlay.bind(project, positionUs, selectedClipId, maskEditing)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

@@ -52,6 +52,8 @@ data class MediaClip(
     val blendMode: BlendMode = BlendMode.NORMAL,
     override val speed: Float = 1f,
     override val keepPitch: Boolean = true,
+    /** Masks in the video's own frame, top first. */
+    val masks: List<Mask> = emptyList(),
 ) : Clip, Retimed {
     override val durationUs: Long get() = Speed.timelineSpan(trimOutUs - trimInUs, speed)
     override val displayName: String get() = name
@@ -88,6 +90,8 @@ data class CompClip(
     val parentId: String? = null,
     /** How it combines with what is under it on an overlay layer. Ignored on the main layer. */
     val blendMode: BlendMode = BlendMode.NORMAL,
+    /** Masks in the composition's frame, top first. */
+    val masks: List<Mask> = emptyList(),
 ) : Clip {
     override val durationUs: Long get() = trimOutUs - trimInUs
     override val displayName: String get() = name
@@ -149,6 +153,8 @@ data class EffectClip(
     val name: String = "Adjustment",
     val grade: ColorGrade = ColorGrade(),
     val effects: List<Effect> = emptyList(),
+    /** Masks in the frame: the grade and effects only act inside them. */
+    val masks: List<Mask> = emptyList(),
 ) : Clip {
     override val displayName: String get() = name
     override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
@@ -242,6 +248,23 @@ fun Clip.withEffects(effects: List<Effect>): Clip = when (this) {
     else -> this
 }
 
+/** Masks of clips that carry them (video, compound and adjustment clips). */
+val Clip.masksOrNull: List<Mask>?
+    get() = when (this) {
+        is MediaClip -> masks
+        is EffectClip -> masks
+        is CompClip -> masks
+        else -> null
+    }
+
+/** Returns the clip with [masks] replaced; clips without masks are returned unchanged. */
+fun Clip.withMasks(masks: List<Mask>): Clip = when (this) {
+    is MediaClip -> copy(masks = masks)
+    is EffectClip -> copy(masks = masks)
+    is CompClip -> copy(masks = masks)
+    else -> this
+}
+
 /** Fade in and out of clips that have them (media, audio and compound clips), else (0, 0). */
 val Clip.fades: Pair<Long, Long>
     get() = when (this) {
@@ -251,9 +274,10 @@ val Clip.fades: Pair<Long, Long>
         else -> 0L to 0L
     }
 
-/** Sorted distinct times (clip-local) of every keyframe on the clip: transform and effect parameters. */
+/** Sorted distinct times (clip-local) of every keyframe on the clip: transform, effect parameters and masks. */
 fun Clip.keyframeTimes(): List<Long> =
-    ((transformOrNull?.keyframeTimes() ?: emptyList()) + EffectStack.keyframeTimes(effectsOrNull ?: emptyList())).distinct().sorted()
+    ((transformOrNull?.keyframeTimes() ?: emptyList()) + EffectStack.keyframeTimes(effectsOrNull ?: emptyList()) + Masks.keyframeTimes(masksOrNull ?: emptyList()))
+        .distinct().sorted()
 
 /** Fade envelope for clips with fade in/out, evaluated at clip-local time. */
 fun fadeGain(localUs: Long, durationUs: Long, fadeInUs: Long, fadeOutUs: Long): Float {
@@ -268,7 +292,7 @@ fun fadeGain(localUs: Long, durationUs: Long, fadeInUs: Long, fadeOutUs: Long): 
 const val MIN_CLIP_US = 100_000L
 
 /**
- * Moves every keyframe at clip-local [fromUs] (transform and effect parameters alike) to [toUs],
+ * Moves every keyframe at clip-local [fromUs] (transform, effect parameters and masks alike) to [toUs],
  * clamped to the clip. Returns null when the move would land on another keyframe of the same
  * property, so a drag can stop at the neighbour instead of merging two keys.
  */
@@ -287,5 +311,9 @@ fun Clip.moveKeyframes(fromUs: Long, toUs: Long, toleranceUs: Long = AnimatableP
     var out: Clip = this
     transformOrNull?.let { out = out.withTransform(it.map(::shift)) }
     effectsOrNull?.let { stack -> out = out.withEffects(stack.map { e -> e.mapAnimated(::shift) }) }
+    masksOrNull?.takeIf { it.isNotEmpty() }?.let { masks ->
+        val moved = Masks.moveKeys(masks, fromUs, to, toleranceUs)
+        if (moved == null) blocked = true else out = out.withMasks(moved)
+    }
     return if (blocked) null else out
 }

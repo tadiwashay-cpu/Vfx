@@ -48,12 +48,16 @@ data class OverlayDraw(
     val frameBlend: FrameBlend = FrameBlend.OFF,
     /** Set for a compound clip: the composition's frame, drawn instead of a video ([uri] is empty). */
     val comp: FrameRecipe? = null,
+    /** Masks in the clip's own frame, top first; empty shows the whole clip. */
+    val masks: List<MaskDraw> = emptyList(),
 )
 
 /** Effects from an adjustment clip active at this frame. */
 data class AdjustmentDraw(
     val grade: ColorGrade,
     val effects: List<Effect>,
+    /** Masks in the frame: the grade and effects only act inside them. Empty: everywhere. */
+    val masks: List<MaskDraw> = emptyList(),
 )
 
 /**
@@ -74,6 +78,8 @@ data class FrameRecipe(
     val fade: Float = 1f,
     val grade: ColorGrade = ColorGrade.IDENTITY,
     val effects: List<Effect> = emptyList(),
+    /** Masks on the main clip, in its own frame, top first. */
+    val masks: List<MaskDraw> = emptyList(),
     /** Overlay videos, bottom first. */
     val overlays: List<OverlayDraw> = emptyList(),
     val adjustments: List<AdjustmentDraw> = emptyList(),
@@ -127,17 +133,19 @@ data class FrameRecipe(
         get() = buildString {
             if (nested) append('n')
             append(grade.lutId); append('|')
+            if (masks.isNotEmpty()) append('m')
             effects.forEach { append(it.type.ordinal).append(',') }
             append('|')
             mainComp?.let { append('{').append(it.structureKey).append('}') }
             overlays.forEach { o ->
                 append(o.blend.ordinal).append(':').append(o.grade.lutId).append(':')
+                if (o.masks.isNotEmpty()) append('m')
                 o.effects.forEach { append(it.type.ordinal).append(',') }
                 o.comp?.let { append('{').append(it.structureKey).append('}') }
                 append(';')
             }
             append('|')
-            adjustments.forEach { a -> append(a.grade.lutId).append(':'); a.effects.forEach { append(it.type.ordinal).append(',') }; append(';') }
+            adjustments.forEach { a -> append(a.grade.lutId).append(':'); if (a.masks.isNotEmpty()) append('m'); a.effects.forEach { append(it.type.ordinal).append(',') }; append(';') }
         }
 
     companion object {
@@ -218,7 +226,7 @@ object FrameRecipes {
             .filter { it.type == LayerType.EFFECT && !it.hidden }
             .mapNotNull { l -> (l.clipAt(timelineUs) as? EffectClip) }
         val adjustments = adjustmentClips
-            .map { AdjustmentDraw(it.grade, fx(it.effects, it.localTime(timelineUs))) }
+            .map { AdjustmentDraw(it.grade, fx(it.effects, it.localTime(timelineUs)), Masks.resolve(it.masks, it.localTime(timelineUs))) }
             .filter { !it.grade.isIdentity || it.effects.isNotEmpty() }
         fun textsAt(atUs: Long) = project.layers.asReversed()
             .filter { it.type == LayerType.TEXT && !it.hidden }
@@ -265,6 +273,7 @@ object FrameRecipes {
                         effects = fx(c.effects, cl),
                         motionSamples = samples,
                         frameBlend = Retime.effectOf(c)?.let(Retime::blendOf) ?: if (c.isRetimed) l.frameBlend else FrameBlend.OFF,
+                        masks = Masks.resolve(c.masks, cl),
                     )
                     is CompClip -> compFrame(c, timelineUs + push)?.let { frame ->
                         OverlayDraw(
@@ -280,6 +289,7 @@ object FrameRecipes {
                             effects = fx(c.effects, cl),
                             motionSamples = samples,
                             comp = frame,
+                            masks = Masks.resolve(c.masks, cl),
                         )
                     }
                     else -> null
@@ -303,6 +313,7 @@ object FrameRecipes {
             },
             grade = clip?.gradeOrNull ?: ColorGrade.IDENTITY,
             effects = clip?.effectsOrNull?.let { fx(it, local) } ?: emptyList(),
+            masks = clip?.masksOrNull?.let { Masks.resolve(it, local) } ?: emptyList(),
             overlays = overlays,
             adjustments = adjustments,
             texts = texts,

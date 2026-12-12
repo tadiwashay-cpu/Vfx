@@ -15,6 +15,9 @@ import com.vvfx.core.model.Easing
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.FontStyle
 import com.vvfx.core.model.FrameBlend
+import com.vvfx.core.model.Mask
+import com.vvfx.core.model.MaskMode
+import com.vvfx.core.model.masksOrNull
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.MotionBlurSettings
 import com.vvfx.core.model.NullClip
@@ -182,6 +185,7 @@ class PropertiesPanel(
         if (overlay) blendSection(clip.id)
         transformSection(clip.id)
         parentSection(clip.id)
+        masksSection(clip.id)
         content.addView(context.sectionLabel("Audio"))
         val volume = context.propertyRow("Volume", 0f, 2f, 1f, format = ::formatPercent) { v, f -> vm.setClipVolume(clip.id, v, f) }
         content.addView(volume)
@@ -315,6 +319,7 @@ class PropertiesPanel(
         if (overlay) blendSection(clip.id)
         transformSection(clip.id)
         parentSection(clip.id)
+        masksSection(clip.id)
         speedSection(clip.id, video = true, hasAudio = clip.hasAudio)
         if (clip.hasAudio) {
             content.addView(context.sectionLabel("Audio"))
@@ -359,6 +364,136 @@ class PropertiesPanel(
                     "Trim it on the timeline to choose where it starts and stops.",
             ).withMargins(top = dp(10)),
         )
+        masksSection(clip.id)
+    }
+
+    /**
+     * The clip's masks: add a rectangle, ellipse or pen shape; per mask its mode, invert, feather,
+     * opacity and expansion (each with a keyframe diamond) and a path diamond for rotoscoping.
+     * Tapping a mask's name shows its path on the preview for editing.
+     */
+    private fun masksSection(clipId: String) {
+        val head = context.horizontal()
+        head.addView(context.sectionLabel("Masks"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(context.iconButton(UiR.drawable.ic_mask_rect, "Add rectangle mask") { vm.addMask(clipId, EditorViewModel.MaskShape.RECTANGLE) })
+        head.addView(context.iconButton(UiR.drawable.ic_mask_ellipse, "Add ellipse mask") { vm.addMask(clipId, EditorViewModel.MaskShape.ELLIPSE) })
+        head.addView(context.iconButton(UiR.drawable.ic_pen, "Draw a mask with the pen") { vm.addMask(clipId, EditorViewModel.MaskShape.PEN) })
+        content.addView(head)
+        val hint = context.bodyText("") as android.widget.TextView
+        content.addView(hint)
+        val list = context.vertical()
+        content.addView(list)
+        var key: List<String>? = null
+        val rowUpdaters = mutableListOf<(EditorState, List<Mask>, Long) -> Unit>()
+        updaters += { s, c, pos ->
+            val masks = c?.masksOrNull.orEmpty()
+            val k = masks.map { it.id }
+            if (k != key) {
+                key = k
+                list.removeAllViews()
+                rowUpdaters.clear()
+                masks.forEachIndexed { i, m -> maskBlock(list, clipId, m.id, i, masks.size, rowUpdaters) }
+            }
+            val local = c?.let { (pos - it.startUs).coerceIn(0, it.durationUs) } ?: 0L
+            rowUpdaters.forEach { it(s, masks, local) }
+            val editing = s.maskId != null && masks.any { it.id == s.maskId }
+            hint.text = when {
+                s.maskPen && editing -> "Tap the preview to add points; drag as you tap to round them. Tap the first point to close."
+                editing -> "Drag points to reshape, or inside to move. Tap an edge to add a point, double-tap a point to round it, long-press to remove it."
+                masks.isEmpty() -> "Cut out part of the clip with a shape."
+                else -> ""
+            }
+            hint.visibility = if (hint.text.isEmpty()) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun maskBlock(
+        list: LinearLayout,
+        clipId: String,
+        maskId: String,
+        index: Int,
+        count: Int,
+        rowUpdaters: MutableList<(EditorState, List<Mask>, Long) -> Unit>,
+    ) {
+        val block = context.vertical().apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(VvfxColors.BG_ELEVATED)
+                setStroke(dp(1), VvfxColors.BORDER)
+            }
+            setPadding(dp(10), dp(2), dp(4), dp(8))
+        }
+        list.addView(block, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val top = context.horizontal()
+        val name = context.titleText().apply {
+            textSize = 15f
+            setOnClickListener { vm.editMask(if (vm.state.value.maskId == maskId) null else maskId) }
+        }
+        top.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val edit = context.iconButton(UiR.drawable.ic_edit, "Edit the shape on the preview") {
+            vm.editMask(if (vm.state.value.maskId == maskId) null else maskId)
+        }
+        val pathKey = context.iconButton(UiR.drawable.ic_keyframe, "Path keyframe") { vm.toggleMaskPathKey(clipId, maskId) }
+        val invert = context.iconButton(UiR.drawable.ic_invert, "Invert") { vm.toggleMaskInverted(clipId, maskId) }
+        top.addView(edit)
+        top.addView(pathKey)
+        top.addView(invert)
+        if (index > 0) top.addView(context.iconButton(UiR.drawable.ic_chevron_up, "Move up") { vm.moveMask(clipId, maskId, -1) })
+        if (index < count - 1) top.addView(context.iconButton(UiR.drawable.ic_chevron_down, "Move down") { vm.moveMask(clipId, maskId, 1) })
+        top.addView(context.iconButton(UiR.drawable.ic_delete, "Delete mask") { vm.deleteMask(clipId, maskId) })
+        // Smaller buttons here so the name keeps room next to them on a phone.
+        for (i in 1 until top.childCount) {
+            top.getChildAt(i).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(40))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+        }
+        block.addView(top)
+
+        val modes = MaskMode.entries.filter { it != MaskMode.NONE } + MaskMode.NONE
+        val (modeRow, modeGroup) = context.chipRow(modes.map { it.label }, 0) { vm.setMaskMode(clipId, maskId, modes[it]) }
+        block.addView(modeRow)
+
+        val keys = listOf(Mask.FEATHER, Mask.OPACITY, Mask.EXPANSION)
+        val rows = keys.associateWith { k ->
+            val (lo, hi) = Mask.ranges.getValue(k)
+            val format: (Float) -> String = if (k == Mask.OPACITY) { v -> "%.0f%%".format(v) } else { v -> "%.0f px".format(v) }
+            context.propertyRow(Mask.labels.getValue(k), lo, hi, if (k == Mask.OPACITY) 100f else 0f, format = format) { v, f ->
+                vm.setMaskProperty(clipId, maskId, k, v, f)
+            }.also { row ->
+                row.onKeyframeClick = { vm.toggleMaskPropertyKey(clipId, maskId, k) }
+                block.addView(row)
+            }
+        }
+
+        rowUpdaters += { s, masks, local ->
+            masks.firstOrNull { it.id == maskId }?.let { m ->
+                val editing = s.maskId == maskId
+                name.text = m.name
+                name.setTextColor(if (editing) VvfxColors.KEYFRAME else VvfxColors.TEXT_PRIMARY)
+                edit.setImageResource(if (editing) UiR.drawable.ic_check else UiR.drawable.ic_edit)
+                edit.contentDescription = if (editing) "Done editing the shape" else "Edit the shape on the preview"
+                val onKey = m.pathKeyNear(local) != null
+                pathKey.setImageResource(if (onKey) UiR.drawable.ic_keyframe_filled else UiR.drawable.ic_keyframe)
+                pathKey.imageTintList = ColorStateList.valueOf(if (m.isPathAnimated) VvfxColors.KEYFRAME else VvfxColors.TEXT_SECONDARY)
+                invert.imageTintList = ColorStateList.valueOf(if (m.inverted) VvfxColors.ACCENT else VvfxColors.TEXT_SECONDARY)
+                modeGroup.selectIndex(modes.indexOf(m.mode))
+                rows.forEach { (k, row) ->
+                    val ap = m.property(k)
+                    val value = ap.valueAt(local)
+                    row.setValue(value)
+                    row.setHighlighted(ap.isAnimated || value != (if (k == Mask.OPACITY) 100f else 0f))
+                    row.setKeyframeState(
+                        when {
+                            ap.keyframeNear(local) != null -> PropertyRowView.KeyframeState.ON_KEYFRAME
+                            ap.isAnimated -> PropertyRowView.KeyframeState.ANIMATED
+                            else -> PropertyRowView.KeyframeState.STATIC
+                        },
+                    )
+                }
+            }
+        }
     }
 
     /** Blend mode chips for an overlay video. */

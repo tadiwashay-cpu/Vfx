@@ -129,6 +129,7 @@ object Precompose {
                 effects = (single as? MediaClip)?.effects.orEmpty(),
                 parentId = single.parentIdOrNull,
                 blendMode = (single as? MediaClip)?.blendMode ?: BlendMode.NORMAL,
+                masks = (single as? MediaClip)?.masks.orEmpty(),
             )
         } else {
             CompClip(
@@ -163,6 +164,7 @@ object Precompose {
             transform = Transform(),
             grade = ColorGrade(),
             effects = emptyList(),
+            masks = emptyList(),
             fadeInUs = 0,
             fadeOutUs = 0,
             blendMode = BlendMode.NORMAL,

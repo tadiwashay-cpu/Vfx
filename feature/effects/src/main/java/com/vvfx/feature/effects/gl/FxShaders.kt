@@ -105,11 +105,16 @@ vec3 gradeColor(vec3 c) {
      *
      * With `uFlatten` the result is composited onto black straight away (no effects follow);
      * otherwise [FLATTEN] does it after the clip's effects.
+     *
+     * With `uMaskOn` the clip's masks ([MASK], drawn over its own frame with y up) scale the
+     * coverage of each sample, so the clip's effects see the cut-out clip.
      */
     const val GRADE = HEADER + GRADE_FUNCTIONS + """
 uniform vec2 uContentHalf;
 uniform float uScale;
 uniform float uFlatten;
+uniform sampler2D uMask;
+uniform float uMaskOn;
 void main() {
   vec3 ph = vec3((vUv - 0.5) * uSize, 1.0);
   vec3 acc = vec3(0.0);
@@ -123,6 +128,7 @@ void main() {
     vec2 cs = clamp(s, 0.5 - uContentHalf, uContentHalf - 0.5);
     vec4 src = texture2D(uTex, cs / uSize + 0.5);
     if (i == 0) first = src.rgb;
+    if (uMaskOn > 0.5) c *= texture2D(uMask, s / (2.0 * uContentHalf) + 0.5).r;
     float w = c * src.a;
     acc += src.rgb * w;
     cov += w;
@@ -151,7 +157,7 @@ void main() {
      * shutter samples with motion blur, as in [GRADE]) and grade, and writes it onto a
      * transparent layer. Alpha is coverage only (antialiased over about one output pixel);
      * outside the frame the edge colour is kept so later blurs do not pull in black.
-     * Opacity and the blend mode are applied by [BLEND].
+     * Opacity and the blend mode are applied by [BLEND]. Masks scale the coverage as in [GRADE].
      */
     const val PLACE_OES = """#extension GL_OES_EGL_image_external : require
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -164,6 +170,8 @@ uniform samplerExternalOES uTex;
 uniform mat4 uSt;
 uniform vec2 uFitHalf;
 uniform float uScale;
+uniform sampler2D uMask;
+uniform float uMaskOn;
 """ + GRADE_FUNCTIONS + """
 void main() {
   vec3 ph = vec3((vUv - 0.5) * uSize, 1.0);
@@ -176,6 +184,7 @@ void main() {
     vec2 uv = s / (2.0 * uFitHalf) + 0.5;
     vec2 inside = (0.5 - abs(uv - 0.5)) * 2.0 * uFitHalf * uScale;
     float c = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+    if (uMaskOn > 0.5) c *= texture2D(uMask, uv).r;
     vec2 st = (uSt * vec4(clamp(uv, 0.0, 1.0), 0.0, 1.0)).xy;
     vec3 col = texture2D(uTex, st).rgb;
     if (i == 0) first = col;
@@ -225,6 +234,79 @@ void main() {
   float ao = a + ab * (1.0 - a);
   vec3 premul = a * mixed + (1.0 - a) * ab * b;
   gl_FragColor = vec4(ao > 0.0001 ? premul / ao : b, ao);
+}
+"""
+
+    /**
+     * One mask of a layer, drawn over the layer's own frame (vUv is the layer's 0..1 frame, y up)
+     * and combined with the masks above it, read from `uTex` (unless `uFirst`, when they start
+     * from `uStart`). The result is in every channel.
+     *
+     * The path is `uCount` straight segments (`uSeg`: ax, ay, bx, by in reference pixels of the
+     * layer, y up); `uRef` is the layer's size in those pixels. Inside is decided even-odd, the
+     * edge is softened over `uFeather` pixels centred on it and moved out by `uExpand`. Outside
+     * `uBounds` (left, bottom, right, top, already grown by feather and expansion) the mask is
+     * empty, which skips the segment loop for most of a small mask's frame.
+     * `uMode` is [com.vvfx.core.model.MaskMode.ordinal].
+     */
+    const val MASK = HEADER + """
+uniform vec4 uSeg[96];
+uniform float uCount;
+uniform vec2 uRef;
+uniform vec4 uBounds;
+uniform float uMode;
+uniform float uInvert;
+uniform float uOpacity;
+uniform float uFeather;
+uniform float uExpand;
+uniform float uFirst;
+uniform float uStart;
+void main() {
+  vec2 p = vUv * uRef;
+  float m = 0.0;
+  if (p.x >= uBounds.x && p.y >= uBounds.y && p.x <= uBounds.z && p.y <= uBounds.w) {
+    bool inside = false;
+    float best = 1.0e9;
+    for (int i = 0; i < 96; i++) {
+      if (float(i) >= uCount) break;
+      vec4 sg = uSeg[i];
+      vec2 a = sg.xy;
+      vec2 b = sg.zw;
+      if ((a.y > p.y) != (b.y > p.y)) {
+        float x = (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x;
+        if (p.x < x) inside = !inside;
+      }
+      vec2 ab = b - a;
+      float len2 = dot(ab, ab);
+      float t = len2 > 0.0 ? clamp(dot(p - a, ab) / len2, 0.0, 1.0) : 0.0;
+      best = min(best, length(p - (a + ab * t)));
+    }
+    float sd = (inside ? best : -best) + uExpand;
+    float f = max(uFeather, 1.0);
+    m = smoothstep(-0.5 * f, 0.5 * f, sd);
+  }
+  if (uInvert > 0.5) m = 1.0 - m;
+  m *= uOpacity;
+  float acc = uFirst > 0.5 ? uStart : texture2D(uTex, vUv).r;
+  float r;
+  if (uMode < 1.5) r = min(1.0, acc + m);
+  else if (uMode < 2.5) r = max(0.0, acc - m);
+  else if (uMode < 3.5) r = acc * m;
+  else if (uMode < 4.5) r = max(acc, m);
+  else if (uMode < 5.5) r = min(acc, m);
+  else r = abs(acc - m);
+  gl_FragColor = vec4(r, r, r, 1.0);
+}
+"""
+
+    /** An adjustment layer's masks: the frame before it (`uTex`) where the mask is empty, after it (`uAfter`) where full. */
+    const val MASK_MIX = HEADER + """
+uniform sampler2D uAfter;
+uniform sampler2D uMask;
+void main() {
+  vec4 before = texture2D(uTex, vUv);
+  vec4 after = texture2D(uAfter, vUv);
+  gl_FragColor = mix(before, after, texture2D(uMask, vUv).r);
 }
 """
 

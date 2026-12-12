@@ -14,7 +14,10 @@ import android.view.ViewConfiguration
 import com.vvfx.core.model.Clip
 import com.vvfx.core.model.FrameRecipes
 import com.vvfx.core.model.CompClip
+import com.vvfx.core.model.EffectClip
+import com.vvfx.core.model.MaskPath
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.masksOrNull
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.Project
@@ -41,6 +44,9 @@ import kotlin.math.roundToInt
  * actually appears; the editor converts them back into the clip's own space. Nulls draw as a
  * crosshair, and a selected child shows a dashed link to its parent.
  *
+ * While a mask is being edited ([MaskEditing]) the preview shows its path instead and touches
+ * edit it (see [MaskOverlay]); transform gestures and selection taps are off.
+ *
  * The view's bounds must be the displayed canvas (the preview surface).
  */
 class TransformOverlayView @JvmOverloads constructor(
@@ -52,9 +58,41 @@ class TransformOverlayView @JvmOverloads constructor(
         fun onTransformChanged(clipId: String, values: TransformValues, final: Boolean)
         fun onTapClip(clipId: String?)
         fun onDoubleTapClip(clipId: String)
+        fun onMaskPathChanged(clipId: String, maskId: String, path: MaskPath, final: Boolean) {}
+        fun onMaskVertexInserted(clipId: String, maskId: String, segment: Int, t: Float) {}
+        fun onMaskVertexDeleted(clipId: String, maskId: String, index: Int) {}
+        /** A tap away from the mask being edited: editing ends. */
+        fun onMaskTapOutside() {}
     }
 
+    /** The mask whose path is edited on the preview; [pen] while a new shape is drawn point by point. */
+    data class MaskEditing(val clipId: String, val maskId: String, val pen: Boolean)
+
     var listener: Listener? = null
+
+    private var maskEditing: MaskEditing? = null
+    private val maskOverlay = MaskOverlay(this).apply {
+        callbacks = object : MaskOverlay.Callbacks {
+            override fun onPathChanged(path: MaskPath, final: Boolean) {
+                val m = maskEditing ?: return
+                listener?.onMaskPathChanged(m.clipId, m.maskId, path, final)
+            }
+
+            override fun onVertexInserted(segment: Int, t: Float) {
+                val m = maskEditing ?: return
+                listener?.onMaskVertexInserted(m.clipId, m.maskId, segment, t)
+            }
+
+            override fun onVertexDeleted(index: Int) {
+                val m = maskEditing ?: return
+                listener?.onMaskVertexDeleted(m.clipId, m.maskId, index)
+            }
+
+            override fun onTapOutside() {
+                listener?.onMaskTapOutside()
+            }
+        }
+    }
 
     /** When false, the preview only selects: drags and pinches do not change the clip. */
     var transformMode: Boolean = false
@@ -95,7 +133,8 @@ class TransformOverlayView @JvmOverloads constructor(
         pathEffect = DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
     }
 
-    fun bind(project: Project?, positionUs: Long, selectedClipId: String?) {
+    fun bind(project: Project?, positionUs: Long, selectedClipId: String?, maskEditing: MaskEditing? = null) {
+        this.maskEditing = maskEditing
         if (gestureActive) {
             // Keep the box under the fingers; the editor echoes the same values back anyway.
             this.project = project
@@ -105,6 +144,30 @@ class TransformOverlayView @JvmOverloads constructor(
         this.positionUs = positionUs
         this.selectedClipId = selectedClipId
         invalidate()
+    }
+
+    /**
+     * Updates [maskOverlay] for the mask being edited and returns true, or false when no mask is
+     * being edited or its clip is not on screen at the playhead.
+     */
+    private fun prepareMask(): Boolean {
+        val m = maskEditing ?: return false
+        val p = project ?: return false
+        val clip = p.clip(m.clipId) ?: return false
+        if (!clip.contains(positionUs)) return false
+        val masks = clip.masksOrNull ?: return false
+        val mask = masks.firstOrNull { it.id == m.maskId } ?: return false
+        val box = when (clip) {
+            // An adjustment layer's masks are in the frame itself.
+            is EffectClip -> floatArrayOf(width / 2f, height / 2f, width.toFloat(), height.toFloat(), 0f)
+            else -> boxOf(clip, Parenting.world(p, clip, positionUs))
+        } ?: return false
+        val local = (positionUs - clip.startUs).coerceIn(0, clip.durationUs)
+        maskOverlay.box = box
+        maskOverlay.pen = m.pen
+        maskOverlay.others = masks.filter { it.id != m.maskId }.map { it.pathAt(local) }
+        maskOverlay.setPath(m.clipId + "/" + m.maskId, mask.pathAt(local))
+        return true
     }
 
     private data class Target(val clip: Clip, val values: TransformValues)
@@ -149,6 +212,18 @@ class TransformOverlayView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (prepareMask()) {
+            val box = maskOverlay.box
+            canvas.save()
+            canvas.translate(box[0], box[1])
+            canvas.rotate(box[4])
+            rect.set(-box[2] / 2, -box[3] / 2, box[2] / 2, box[3] / 2)
+            boxPaint.strokeWidth = dp(1f)
+            canvas.drawRect(rect, boxPaint)
+            canvas.restore()
+            maskOverlay.draw(canvas)
+            return
+        }
         val t = target() ?: return
         val values = if (gestureActive) liveValues else t.values
         val box = boxOf(t.clip, values) ?: return
@@ -251,7 +326,24 @@ class TransformOverlayView @JvmOverloads constructor(
         return abs(lx) <= box[2] / 2 && abs(ly) <= box[3] / 2
     }
 
+    private val maskDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDoubleTap(e: MotionEvent): Boolean = maskOverlay.onDoubleTap(e.x, e.y)
+
+        override fun onLongPress(e: MotionEvent) = maskOverlay.onLongPress(e.x, e.y)
+    })
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (maskEditing != null) {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+            if (prepareMask()) {
+                maskDetector.onTouchEvent(e)
+                maskOverlay.onTouch(e)
+            } else if (e.actionMasked == MotionEvent.ACTION_UP) {
+                // The clip is not on screen here: a tap ends editing.
+                listener?.onMaskTapOutside()
+            }
+            return true
+        }
         tapDetector.onTouchEvent(e)
         val target = target()
         when (e.actionMasked) {
