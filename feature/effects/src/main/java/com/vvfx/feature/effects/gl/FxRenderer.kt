@@ -68,6 +68,9 @@ internal class FxRenderer(
         UNSHARP(FxShaders.UNSHARP), BRIGHTNESS_CONTRAST(FxShaders.BRIGHTNESS_CONTRAST), EXPOSURE(FxShaders.EXPOSURE),
         LOOK(FxShaders.LOOK), DIFFUSE_PREP(FxShaders.DIFFUSE_PREP), DIFFUSE_COMBINE(FxShaders.DIFFUSE_COMBINE),
         HAZE(FxShaders.HAZE), EDGE_SOFT(FxShaders.EDGE_SOFT),
+        FISHEYE(FxShaders.FISHEYE), SQUEEZE(FxShaders.SQUEEZE), BULGE(FxShaders.BULGE), TWIRL(FxShaders.TWIRL),
+        WAVES(FxShaders.WAVES), RIPPLE(FxShaders.RIPPLE), CIRCLE_WIPE(FxShaders.CIRCLE_WIPE),
+        LINEAR_WIPE(FxShaders.LINEAR_WIPE), SCRATCHES(FxShaders.SCRATCHES), SLICE_SHIFT(FxShaders.SLICE_SHIFT),
     }
 
     /**
@@ -589,8 +592,19 @@ internal class FxRenderer(
                         EffectType.MIRROR -> Kind.MIRROR
                         EffectType.INVERT -> Kind.INVERT
                         EffectType.MONO -> Kind.MONO
+                        EffectType.V_FISHEYE -> Kind.FISHEYE
+                        EffectType.V_SQUEEZE -> Kind.SQUEEZE
+                        EffectType.V_BULGE -> Kind.BULGE
+                        EffectType.V_TWIRL -> Kind.TWIRL
+                        EffectType.V_WAVES -> Kind.WAVES
+                        EffectType.V_RIPPLE -> Kind.RIPPLE
+                        EffectType.V_CIRCLE_WIPE -> Kind.CIRCLE_WIPE
+                        EffectType.V_LINEAR_WIPE -> Kind.LINEAR_WIPE
+                        EffectType.V_SCRATCHES -> Kind.SCRATCHES
+                        EffectType.V_SLICE_SHIFT -> Kind.SLICE_SHIFT
                         else -> null
                     } ?: continue
+                    if (changesNothing(node)) continue
                     val out = reg()
                     steps += Step(kind, intArrayOf(cur), out) { p, _ -> setNodeUniforms(p, node, scale, time) }
                     cur = out
@@ -654,8 +668,127 @@ internal class FxRenderer(
                 p.set1f("uTint", node.param("tint"))
                 p.set3f("uTintColor", ColorMath.hsvToRgb(node.param("hue") / 360f, 0.6f, 1f))
             }
+            EffectType.V_FISHEYE -> {
+                val amount = node.param("amount") / 100f
+                setCenter(p, node)
+                p.set1f("uK", amount * if (amount > 0f) 0.85f else 0.5f)
+                p.set1f("uZoom", (node.param("zoom") / 100f).coerceAtLeast(0.05f))
+                p.set1f("uFringe", node.param("fringe") / 100f * 0.03f)
+                p.set1f("uWrap", node.param("wrap"))
+            }
+            EffectType.V_SQUEEZE -> {
+                setCenter(p, node)
+                p.set1f("uPow", 2f.pow(-node.param("amount") / 100f * 1.6f))
+                p.set1f("uAxis", node.param("axis"))
+            }
+            EffectType.V_BULGE -> {
+                val amount = node.param("amount") / 100f
+                setCenter(p, node)
+                p.set1f("uRadius", node.param("radius") * scale)
+                p.set1f("uK", amount * if (amount > 0f) 0.9f else 1f)
+                p.set1f("uWrap", node.param("wrap"))
+            }
+            EffectType.V_TWIRL -> {
+                setCenter(p, node)
+                p.set1f("uRadius", node.param("radius") * scale)
+                p.set1f("uAngle", Math.toRadians(node.param("angle").toDouble()).toFloat())
+                p.set1f("uWrap", node.param("wrap"))
+            }
+            EffectType.V_WAVES -> {
+                // Direction like After Effects: 0° up, 90° right, clockwise.
+                val d = Math.toRadians(node.param("direction").toDouble())
+                p.set2f("uDir", kotlin.math.sin(d).toFloat(), kotlin.math.cos(d).toFloat())
+                p.set1f("uHeight", node.param("height") * scale)
+                p.set1f("uWidth", node.param("width") * scale)
+                p.set1f("uPhase", node.param("speed") * time + node.param("phase") / 360f)
+                p.set1f("uType", node.param("waveType"))
+                p.set1f("uWrap", node.param("wrap"))
+            }
+            EffectType.V_RIPPLE -> {
+                setCenter(p, node)
+                p.set1f("uHeight", node.param("height") * scale)
+                p.set1f("uWidth", node.param("width") * scale)
+                p.set1f("uRadius", node.param("radius") * scale)
+                p.set1f("uPhase", node.param("speed") * time + node.param("phase") / 360f)
+                p.set1f("uWrap", node.param("wrap"))
+            }
+            EffectType.V_CIRCLE_WIPE -> {
+                val cx = node.param("centerX") * width
+                val cy = (1f - node.param("centerY")) * height
+                val far = maxOf(
+                    kotlin.math.hypot(cx, cy),
+                    kotlin.math.hypot(width - cx, cy),
+                    kotlin.math.hypot(cx, height - cy),
+                    kotlin.math.hypot(width - cx, height - cy),
+                )
+                val feather = (node.param("feather") * scale).coerceAtLeast(1f)
+                setCenter(p, node)
+                p.set1f("uRadius", wipeEdge(node.param("completion"), 0f, far, feather))
+                p.set1f("uFeather", feather)
+                p.set1f("uInvert", node.param("invert"))
+            }
+            EffectType.V_LINEAR_WIPE -> {
+                val a = Math.toRadians(node.param("angle").toDouble())
+                val dx = kotlin.math.sin(a).toFloat()
+                val dy = kotlin.math.cos(a).toFloat()
+                val half = 0.5f * (kotlin.math.abs(dx) * width + kotlin.math.abs(dy) * height)
+                val feather = (node.param("feather") * scale).coerceAtLeast(1f)
+                p.set2f("uDir", dx, dy)
+                p.set1f("uEdge", wipeEdge(node.param("completion"), -half, half, feather))
+                p.set1f("uFeather", feather)
+            }
+            EffectType.V_SCRATCHES -> {
+                p.set1f("uScale", scale)
+                p.set1f("uCount", node.param("count"))
+                p.set1f("uThickness", node.param("thickness"))
+                p.set1f("uOpacity", node.param("opacity") / 100f)
+                p.set1f("uTone", node.param("tone"))
+                p.set1f("uStep", kotlin.math.floor(time * node.param("rate")))
+                p.set1f("uWobble", node.param("wobble"))
+                p.set1f("uDust", node.param("dust") / 100f)
+                p.set1f("uSeed", node.param("seed"))
+            }
+            EffectType.V_SLICE_SHIFT -> {
+                p.set1f("uAmount", node.param("amount") * scale)
+                p.set1f("uSlices", node.param("slices"))
+                p.set1f("uVar", node.param("variation") / 100f * 0.9f)
+                p.set1f("uT", time * node.param("rate"))
+                p.set1f("uJumpy", node.param("motion"))
+                p.set1f("uAxis", node.param("axis"))
+                p.set1f("uSplit", node.param("rgbSplit") * scale)
+                p.set1f("uSeed", node.param("seed"))
+                p.set1f("uWrap", node.param("wrap"))
+            }
             else -> Unit
         }
+    }
+
+    /** `uCenter` from an effect's Center X / Y (y down) as a 0..1 point with y up. */
+    private fun setCenter(p: FxProgram, node: Effect) = p.set2f("uCenter", node.param("centerX"), 1f - node.param("centerY"))
+
+    /**
+     * Where a wipe's edge is at [completion] percent, moving from [from] to [to] pixels: just
+     * outside the picture at 0 and 100 so a feathered edge is fully off it.
+     */
+    private fun wipeEdge(completion: Float, from: Float, to: Float, feather: Float): Float {
+        val t = (completion / 100f).coerceIn(0f, 1f)
+        val start = from - feather / 2f - 1f
+        val end = to + feather / 2f + 1f
+        return start + (end - start) * t
+    }
+
+    /** True for a single-pass effect whose settings leave the picture as it is, so its pass is skipped. */
+    private fun changesNothing(node: Effect): Boolean = when (node.type) {
+        EffectType.V_FISHEYE -> node.param("amount") == 0f && node.param("zoom") == 100f && node.param("fringe") <= 0f
+        EffectType.V_SQUEEZE -> node.param("amount") == 0f
+        EffectType.V_BULGE -> node.param("amount") == 0f || node.param("radius") <= 0f
+        EffectType.V_TWIRL -> node.param("angle") == 0f || node.param("radius") <= 0f
+        EffectType.V_WAVES, EffectType.V_RIPPLE -> node.param("height") <= 0f
+        EffectType.V_CIRCLE_WIPE -> node.param("completion") <= 0f && node.param("invert") < 0.5f
+        EffectType.V_LINEAR_WIPE -> node.param("completion") <= 0f
+        EffectType.V_SCRATCHES -> node.param("opacity") <= 0f || (node.param("count") < 1f && node.param("dust") <= 0f)
+        EffectType.V_SLICE_SHIFT -> node.param("amount") <= 0f && node.param("rgbSplit") <= 0f
+        else -> false
     }
 
     // endregion

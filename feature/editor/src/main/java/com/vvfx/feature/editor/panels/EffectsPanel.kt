@@ -178,7 +178,7 @@ class EffectsPanel(
             val tile = FxTile(context, type.label)
             tile.setOnClickListener { targetId?.let { vm.addEffect(it, type) } }
             row.addView(tile, tileParams())
-            val effects = EffectStack.add(emptyList(), type, "thumb")
+            val effects = EffectStack.add(emptyList(), type, "thumb").map { it.copy(params = it.params + EffectType.thumbnailParams(type)) }
             val cached = thumbs.cached(effects, THUMB_TIME_US)
             if (cached != null) {
                 tile.show(cached)

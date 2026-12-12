@@ -159,6 +159,7 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
             ParamSpec("lightOn", "Light", 0f, 1f, 1f, steps = 2),
             ParamSpec("scaleOn", "Scale", 0f, 1f, 0f, steps = 2),
             ParamSpec("slideOn", "Slide", 0f, 1f, 1f, steps = 2),
+            ParamSpec("timeOn", "Time", 0f, 1f, 0f, steps = 2),
             ParamSpec("blurAmount", "Blur amount", 0f, 100f, 25f),
             ParamSpec("colorAmount", "Color amount", 0f, 100f, 50f),
             ParamSpec("colorHue", "Colorize hue", 0f, 360f, 40f),
@@ -169,6 +170,8 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
             ParamSpec("scaleOriginY", "Scale origin Y", 0f, 1f, 0.5f),
             ParamSpec("slideAmount", "Slide amount", 0f, 500f, 75f),
             ParamSpec("slideDirection", "Slide direction", -360f, 360f, 0f),
+            ParamSpec("timeAmount", "Time amount", 0f, 500f, 50f),
+            ParamSpec("timeDirection", "Time direction", 0f, 2f, 0f, steps = 3),
             ParamSpec("seed", "Seed", 0f, 100f, 0f),
             ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
         ),
@@ -271,6 +274,122 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
         ),
     ),
 
+    // Warps. Centers are 0..1 across the frame (y down); sizes are pixels at a 1080 short side.
+    V_FISHEYE(
+        "v_Fisheye",
+        listOf(
+            ParamSpec("amount", "Amount", -100f, 100f, 50f),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+            ParamSpec("zoom", "Zoom", 25f, 400f, 100f),
+            ParamSpec("fringe", "Edge fringe", 0f, 100f, 0f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 0f, steps = 3),
+        ),
+    ),
+    V_SQUEEZE(
+        "v_Squeeze",
+        listOf(
+            ParamSpec("amount", "Amount", -100f, 100f, 50f),
+            ParamSpec("axis", "Axis", 0f, 2f, 0f, steps = 3),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+        ),
+    ),
+    V_BULGE(
+        "v_Bulge",
+        listOf(
+            ParamSpec("amount", "Amount", -100f, 100f, 50f),
+            ParamSpec("radius", "Radius", 0f, 2000f, 350f),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+    V_TWIRL(
+        "v_Twirl",
+        listOf(
+            ParamSpec("angle", "Angle", -1080f, 1080f, 90f),
+            ParamSpec("radius", "Radius", 0f, 2000f, 450f),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+    V_WAVES(
+        "v_Waves",
+        listOf(
+            ParamSpec("waveType", "Wave type", 0f, 3f, 0f, steps = 4),
+            ParamSpec("height", "Wave height", 0f, 400f, 20f),
+            ParamSpec("width", "Wave width", 4f, 2000f, 160f),
+            ParamSpec("direction", "Direction", -360f, 360f, 90f),
+            ParamSpec("speed", "Wave speed", -10f, 10f, 1f),
+            ParamSpec("phase", "Phase", -360f, 360f, 0f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+    V_RIPPLE(
+        "v_Ripple",
+        listOf(
+            ParamSpec("height", "Wave height", 0f, 200f, 12f),
+            ParamSpec("width", "Wave width", 4f, 1000f, 90f),
+            ParamSpec("speed", "Wave speed", -10f, 10f, 1f),
+            ParamSpec("radius", "Radius", 0f, 4000f, 900f),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+            ParamSpec("phase", "Phase", -360f, 360f, 0f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 2f, steps = 3),
+        ),
+    ),
+
+    // Wipes: animate Completion. The wiped part turns transparent, so the layer below shows.
+    V_CIRCLE_WIPE(
+        "v_CircleWipe",
+        listOf(
+            ParamSpec("completion", "Completion", 0f, 100f, 0f),
+            ParamSpec("centerX", "Center X", 0f, 1f, 0.5f),
+            ParamSpec("centerY", "Center Y", 0f, 1f, 0.5f),
+            ParamSpec("feather", "Feather", 0f, 500f, 0f),
+            ParamSpec("invert", "Invert", 0f, 1f, 0f, steps = 2),
+        ),
+    ),
+    V_LINEAR_WIPE(
+        "v_LinearWipe",
+        listOf(
+            ParamSpec("completion", "Completion", 0f, 100f, 0f),
+            ParamSpec("angle", "Wipe angle", -360f, 360f, 90f),
+            ParamSpec("feather", "Feather", 0f, 500f, 0f),
+        ),
+    ),
+
+    // Texture and glitch.
+    V_SCRATCHES(
+        "v_Scratches",
+        listOf(
+            ParamSpec("count", "Lines", 0f, 24f, 5f),
+            ParamSpec("thickness", "Thickness", 0.5f, 12f, 2f),
+            ParamSpec("opacity", "Opacity", 0f, 100f, 75f),
+            ParamSpec("tone", "Tone", 0f, 2f, 2f, steps = 3),
+            ParamSpec("rate", "Changes per second", 0f, 30f, 12f),
+            ParamSpec("wobble", "Wobble", 0f, 40f, 6f),
+            ParamSpec("dust", "Dust", 0f, 100f, 20f),
+            ParamSpec("seed", "Seed", 0f, 100f, 0f),
+        ),
+    ),
+    V_SLICE_SHIFT(
+        "v_SliceShift",
+        listOf(
+            ParamSpec("amount", "Shift", 0f, 1080f, 120f),
+            ParamSpec("slices", "Slices", 2f, 120f, 14f),
+            ParamSpec("variation", "Height variation", 0f, 100f, 60f),
+            ParamSpec("rate", "Speed", 0f, 30f, 4f),
+            ParamSpec("motion", "Motion", 0f, 1f, 0f, steps = 2),
+            ParamSpec("axis", "Strips", 0f, 1f, 0f, steps = 2),
+            ParamSpec("rgbSplit", "RGB split", 0f, 100f, 0f),
+            ParamSpec("seed", "Seed", 0f, 100f, 0f),
+            ParamSpec("wrap", "Edges", 0f, 2f, 1f, steps = 3),
+        ),
+    ),
+
     // endregion
     ;
 
@@ -293,8 +412,25 @@ enum class EffectType(val label: String, val params: List<ParamSpec>) {
             "lightMode" -> listOf("Brighter", "Darker", "Both")
             "interp" -> listOf("Nearest", "Blend", "Motion")
             "sides" -> listOf("Circle") + (3..16).map { "$it sides" }
-            "motionBlur", "blurOn", "colorOn", "lightOn", "scaleOn", "slideOn", "filterLuma" -> listOf("Off", "On")
+            "motionBlur", "blurOn", "colorOn", "lightOn", "scaleOn", "slideOn", "timeOn", "filterLuma", "invert" -> listOf("Off", "On")
+            "timeDirection" -> listOf("Both", "Forward", "Backward")
+            "axis" -> when (type) {
+                V_SLICE_SHIFT -> listOf("Horizontal", "Vertical")
+                else -> listOf("Horizontal", "Vertical", "Both")
+            }
+            "waveType" -> listOf("Sine", "Triangle", "Square", "Sawtooth")
+            "tone" -> listOf("Light", "Dark", "Both")
+            "motion" -> listOf("Smooth", "Jumpy")
             else -> null
+        }
+
+        /**
+         * Settings that make a palette thumbnail show what an effect does, where its defaults do
+         * nothing visible (a wipe at 0% completion).
+         */
+        fun thumbnailParams(type: EffectType): Map<String, Float> = when (type) {
+            V_CIRCLE_WIPE, V_LINEAR_WIPE -> mapOf("completion" to 45f)
+            else -> emptyMap()
         }
 
         /** Effects VVFX made as its own versions of desktop plugin effects (shown with a v_ name). */

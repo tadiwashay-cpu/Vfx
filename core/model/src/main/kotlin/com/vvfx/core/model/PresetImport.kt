@@ -51,7 +51,7 @@ object PresetImport {
         val notes = ArrayList<ImportNote>()
         val mapped = ArrayList<Pair<String, String>>()
         val px = REF / minOf(preset.width, preset.height).coerceAtLeast(1)
-        val ctx = Ctx(timeScale, px)
+        val ctx = Ctx(timeScale, px, preset.width.coerceAtLeast(1).toDouble(), preset.height.coerceAtLeast(1).toDouble())
         val effects = preset.effects.flatMap { fx ->
             val label = label(fx)
             val converter = converters.entries.firstOrNull { (prefix, _) -> fx.matchName.startsWith(prefix) }?.value
@@ -123,7 +123,8 @@ object PresetImport {
 
     // region Conversion helpers ---------------------------------------------------------------------
 
-    internal class Ctx(val timeScale: Double, val px: Double) {
+    /** [px] scales the preset's pixels to the 1080 reference; [width] and [height] are its frame size. */
+    internal class Ctx(val timeScale: Double, val px: Double, val width: Double = REF, val height: Double = REF) {
         /** Property from [p] (or [default] when the preset lacks it), values mapped by v * scale + offset. */
         fun prop(p: FfxParam?, default: Float, scale: Double = 1.0, offset: Double = 0.0): AnimatableProperty {
             if (p == null) return AnimatableProperty(default)
@@ -197,6 +198,26 @@ object PresetImport {
         "ADBE Brightness & Contrast 2" to one(::brightnessContrast),
         "ADBE Exposure2" to one(::exposure),
         "ADBE Unsharp Mask2" to one(::unsharp),
+        "ADBE Optics Compensation" to one(::opticsCompensation),
+        "ADBE Bulge" to one(::bulge),
+        "ADBE Twirl" to one(::twirl),
+        "ADBE Wave Warp" to one(::waveWarp),
+        "ADBE Ripple" to one(::ripple),
+        "ADBE Linear Wipe" to one(::linearWipe),
+        "S_WarpFishEye" to one(::fisheye),
+        "S_WarpBubble" to one(::bulge),
+        "S_WarpTwist" to one(::twirl),
+        "S_WarpWaves" to one(::waveWarp),
+        "S_WarpPuddle" to one(::ripple),
+        "S_WipeCircle" to one(::circleWipe),
+        "BCC Bulge" to one(::bulge),
+        "BCC6Bulge" to one(::bulge),
+        "BCC Twirl" to one(::twirl),
+        "BCC6Twirl" to one(::twirl),
+        "BCC Wave" to one(::waveWarp),
+        "BCC6Wave" to one(::waveWarp),
+        "BCC Ripple" to one(::ripple),
+        "BCC6Ripple" to one(::ripple),
     )
 
     /** A converter that makes at most one effect. */
@@ -310,8 +331,15 @@ object PresetImport {
 
     private fun twitch(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
         fun p(name: String, def: Float) = c.prop(fx.param(name), def)
-        noteIfOn(fx, "Time", notes, "Time twitches (frame skips) are not supported yet")
         val origin = fx.param("Scale Origin")?.values
+        val timeDirection = fx.param("Time Direction")?.choice?.lowercase().let { choice ->
+            when {
+                choice == null -> menu(fx.param("Time Direction"), 0)
+                choice.startsWith("for") -> AnimatableProperty(1f)
+                choice.startsWith("back") -> AnimatableProperty(2f)
+                else -> AnimatableProperty(0f)
+            }
+        }
         return build(
             EffectType.V_TWITCH, id,
             listOf(
@@ -332,11 +360,173 @@ object PresetImport {
                 "scaleOriginY" to AnimatableProperty(origin?.getOrNull(1)?.toFloat() ?: 0.5f),
                 "slideAmount" to p("Slide Amount", 75f),
                 "slideDirection" to p("Slide Direction", 0f),
+                // The first "Time" is the channel's switch; the operator group repeats the name.
+                "timeOn" to flag(fx.param("Time"), false),
+                "timeAmount" to p("Time Amount", 50f),
+                "timeDirection" to timeDirection,
                 "seed" to p("Seed", 0f),
                 "wrap" to AnimatableProperty(2f),
             ),
         )
     }
+
+    // region Warps and wipes ---------------------------------------------------------------------------
+    // After Effects' own warps have known setting names; Sapphire and BCC ones are matched by the
+    // usual names and noted as approximate.
+
+    /** The first of [names] the effect has. */
+    private fun anyParam(fx: FfxEffect, vararg names: String): FfxParam? = names.firstNotNullOfOrNull { fx.param(it) }
+
+    /** A 2D point setting as 0..1 across the preset's frame (y down), or [def]. */
+    private fun point(fx: FfxEffect, c: Ctx, vararg names: String, def: Float = 0.5f): Pair<AnimatableProperty, AnimatableProperty> {
+        val v = anyParam(fx, *names)?.values
+        fun norm(i: Int, size: Double): Float {
+            val raw = v?.getOrNull(i) ?: return def
+            // Points are stored either as 0..1 or in pixels of the preset's frame.
+            return (if (raw > 1.5) raw / size else raw).toFloat().coerceIn(-1f, 2f)
+        }
+        return AnimatableProperty(norm(0, c.width)) to AnimatableProperty(norm(1, c.height))
+    }
+
+    private fun approximate(fx: FfxEffect, notes: MutableList<String>) {
+        if (!fx.matchName.startsWith("ADBE")) notes += "Settings are matched approximately"
+    }
+
+    private fun opticsCompensation(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        // Reverse Lens Distortion on gives the bulging fisheye look; off pinches the middle.
+        val sign = if (fx.param("Reverse Lens Distortion")?.isOn == true) 1.0 else -1.0
+        val (cx, cy) = point(fx, c, "View Center")
+        return build(
+            EffectType.V_FISHEYE, id,
+            listOf(
+                "amount" to c.prop(fx.param("Field Of View (FOV)") ?: fx.param("Field Of View"), 0f, scale = sign * 100.0 / 180.0),
+                "centerX" to cx,
+                "centerY" to cy,
+            ),
+        )
+    }
+
+    private fun fisheye(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        approximate(fx, notes)
+        val (cx, cy) = point(fx, c, "Center", "Lens Center")
+        return build(
+            EffectType.V_FISHEYE, id,
+            listOf(
+                "amount" to c.prop(anyParam(fx, "Amount", "Distortion", "Strength"), 50f, scale = if (fx.matchName.startsWith("S_")) 100.0 else 1.0),
+                "centerX" to cx,
+                "centerY" to cy,
+            ),
+        )
+    }
+
+    private fun bulge(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        approximate(fx, notes)
+        val h = anyParam(fx, "Horizontal Radius", "Radius", "Size")
+        val v = fx.param("Vertical Radius")
+        if (h != null && v != null && kotlin.math.abs((h.value ?: 0.0) - (v.value ?: 0.0)) > 1.0) notes += "An oval bulge is shown as a circle"
+        val (cx, cy) = point(fx, c, "Bulge Center", "Center")
+        return build(
+            EffectType.V_BULGE, id,
+            listOf(
+                "amount" to c.prop(anyParam(fx, "Bulge Height", "Amount", "Strength"), 50f, scale = if (fx.param("Bulge Height") != null) 50.0 else 1.0),
+                "radius" to c.prop(h, 350f, c.px),
+                "centerX" to cx,
+                "centerY" to cy,
+            ),
+        )
+    }
+
+    private fun twirl(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        approximate(fx, notes)
+        val (cx, cy) = point(fx, c, "Twirl Center", "Center")
+        val pct = fx.param("Twirl Radius")
+        return build(
+            EffectType.V_TWIRL, id,
+            listOf(
+                "angle" to c.prop(anyParam(fx, "Angle", "Twist", "Amount"), 90f),
+                // After Effects gives the radius in percent of the layer; others in pixels.
+                "radius" to if (pct != null) c.prop(pct, 450f, scale = REF / 100.0 * 1.5) else c.prop(anyParam(fx, "Radius", "Size"), 450f, c.px),
+                "centerX" to cx,
+                "centerY" to cy,
+            ),
+        )
+    }
+
+    private fun waveWarp(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        approximate(fx, notes)
+        val type = when (fx.param("Wave Type")?.choice?.lowercase()) {
+            null, "sine" -> 0f
+            "triangle" -> 1f
+            "square" -> 2f
+            "sawtooth" -> 3f
+            else -> {
+                notes += "Wave type \"${fx.param("Wave Type")?.choice}\" is shown as Sine"
+                0f
+            }
+        }
+        val frequency = fx.param("Frequency")
+        return build(
+            EffectType.V_WAVES, id,
+            listOf(
+                "waveType" to AnimatableProperty(type),
+                "height" to c.prop(anyParam(fx, "Wave Height", "Amplitude", "Height"), 20f, c.px),
+                "width" to if (frequency != null && fx.param("Wave Width") == null) {
+                    // Cycles across the frame.
+                    AnimatableProperty((REF / (frequency.value ?: 6.75).coerceAtLeast(0.01)).toFloat().coerceIn(4f, 2000f))
+                } else {
+                    c.prop(anyParam(fx, "Wave Width", "Wavelength", "Width"), 160f, c.px)
+                },
+                "direction" to c.prop(anyParam(fx, "Direction", "Angle", "Rotate"), 90f),
+                "speed" to c.prop(anyParam(fx, "Wave Speed", "Speed"), 1f),
+                "phase" to c.prop(anyParam(fx, "Phase", "Ripple Phase"), 0f),
+            ),
+        )
+    }
+
+    private fun ripple(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        approximate(fx, notes)
+        val (cx, cy) = point(fx, c, "Center of Ripple", "Center")
+        val radius = fx.param("Radius")
+        return build(
+            EffectType.V_RIPPLE, id,
+            listOf(
+                "height" to c.prop(anyParam(fx, "Wave Height", "Amplitude", "Height"), 12f, c.px),
+                "width" to c.prop(anyParam(fx, "Wave Width", "Wavelength", "Width"), 90f, c.px),
+                "speed" to c.prop(anyParam(fx, "Wave Speed", "Speed"), 1f),
+                // After Effects' radius is a percent of the layer.
+                "radius" to c.prop(radius, 900f, scale = if (fx.matchName.startsWith("ADBE")) REF / 100.0 * 1.5 else c.px),
+                "centerX" to cx,
+                "centerY" to cy,
+                "phase" to c.prop(anyParam(fx, "Ripple Phase", "Phase"), 0f),
+            ),
+        )
+    }
+
+    private fun linearWipe(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect =
+        build(
+            EffectType.V_LINEAR_WIPE, id,
+            listOf(
+                "completion" to c.prop(anyParam(fx, "Transition Completion", "Completion"), 0f),
+                "angle" to c.prop(fx.param("Wipe Angle"), 90f),
+                "feather" to c.prop(fx.param("Feather"), 0f, c.px),
+            ),
+        )
+
+    private fun circleWipe(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect {
+        approximate(fx, notes)
+        val (cx, cy) = point(fx, c, "Center")
+        return build(
+            EffectType.V_CIRCLE_WIPE, id,
+            listOf(
+                "completion" to c.prop(anyParam(fx, "Wipe Percent", "Transition Completion", "Completion", "Wipe"), 0f),
+                "centerX" to cx,
+                "centerY" to cy,
+                "feather" to c.prop(anyParam(fx, "Soft Edge", "Feather", "Softness"), 0f, c.px),
+            ),
+        )
+    }
+
+    // endregion
 
     private fun twixtor(fx: FfxEffect, c: Ctx, id: String, notes: MutableList<String>): Effect? {
         val mode = fx.param("Time Remap Mode")?.choice

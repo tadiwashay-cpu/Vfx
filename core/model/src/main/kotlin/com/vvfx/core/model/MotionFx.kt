@@ -229,6 +229,63 @@ object MotionFx {
         )
     }
 
+    /** True when [e] is a v_Twitch whose Time channel is on at clip-local [localUs]. */
+    fun twitchTimeOn(e: Effect, localUs: Long): Boolean =
+        e.enabled && e.type == EffectType.V_TWITCH && e.valueAt("timeOn", localUs) >= 0.5f && e.valueAt("amount", localUs) > 0f
+
+    /**
+     * v_Twitch's Time channel: how far (signed microseconds of clip time) the picture is pushed at
+     * clip-local [localUs]. A hit jumps the picture a few frames ahead or back. A jump ahead holds
+     * that frame until the clip catches up with it; a jump back replays the frames it went back
+     * over, then the clip carries on from where it would have been. The newest hit decides the
+     * direction; jumps ahead that overlap keep the furthest frame, so with Forward the picture
+     * never steps back. The push is whole output frames, and 0 when Time is off.
+     */
+    fun twitchTimeOffsetUs(e: Effect, localUs: Long, fps: Double): Long {
+        if (!twitchTimeOn(e, localUs)) return 0
+        val rate = fps.coerceIn(1.0, 120.0)
+        val grid = minOf(rate, 30.0)
+        val frame = floor(localUs * rate / 1_000_000.0 + 1e-3)
+        val reachSec = e.valueAt("amount", localUs) / 100.0 * e.valueAt("timeAmount", localUs) / 100.0 * TIME_REACH_SEC
+        val maxFrames = (reachSec * rate).coerceIn(0.0, MAX_TIME_REACH_SEC * rate)
+        if (maxFrames < 1.0) return 0
+        val chance = (e.valueAt("speed", localUs) / 100.0).coerceIn(0.0, 1.0) * 0.3
+        val seed = e.valueAt("seed", localUs).toDouble() * 97.0 + 1.0
+        val direction = e.valueAt("timeDirection", localUs).toInt()
+        val now = floor(frame / rate * grid + 1e-6)
+        val lookBack = kotlin.math.ceil(maxFrames / rate * grid).toInt() + 1
+        var newestAhead: Boolean? = null
+        var back = 0.0
+        var ahead = 0.0
+        for (age in 0..lookBack) {
+            val j = now - age
+            if (j < 0) break
+            if (hash(j, seed + TIME_SALT) > chance) continue
+            val strength = 0.5 + 0.5 * hash(j, seed + TIME_SALT + 1.7)
+            val n = kotlin.math.round(strength * maxFrames)
+            if (n < 1.0) continue
+            val isAhead = when (direction) {
+                1 -> true
+                2 -> false
+                else -> hash(j, seed + TIME_SALT + 2.3) > 0.5
+            }
+            // Frames since the hit's first output frame.
+            val since = frame - kotlin.math.ceil(j / grid * rate - 1e-6)
+            if (since < 0 || since >= n) continue
+            if (newestAhead == null) {
+                newestAhead = isAhead
+                if (!isAhead) back = -n
+            }
+            if (isAhead) ahead = maxOf(ahead, n - since)
+        }
+        val push = when (newestAhead) {
+            null -> 0.0
+            true -> ahead
+            false -> back
+        }
+        return kotlin.math.round(push * 1_000_000.0 / rate).toLong()
+    }
+
     // endregion
 
     // region v_BlurMoCurves -----------------------------------------------------------------------------
@@ -295,6 +352,11 @@ object MotionFx {
     private const val HIT_LIFE = 5
     private const val HIT_DECAY = 0.9
     private const val HIT_CUTOFF = 0.12
+
+    /** Time channel: hash salt, the jump at 100% Amount and 100% Time amount, and the longest jump. */
+    private const val TIME_SALT = 6.0
+    private const val TIME_REACH_SEC = 0.4
+    private const val MAX_TIME_REACH_SEC = 3.0
 
     /** Sample times across a shutter of [frames] frames centred on [localUs] (moved by [shift] shutters). */
     private fun shutterTimes(localUs: Long, frames: Double, shift: Double, fps: Double): List<Long> {

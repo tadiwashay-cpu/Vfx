@@ -905,6 +905,310 @@ void main() {
 
     // endregion
 
+    // region Warps, wipes, scratches and slices -------------------------------------------------------
+    // Positions are in output pixels (uSize) so circles stay round; uCenter is a 0..1 point, y up.
+
+    /** Samples the input at [uv], handling points outside the frame by `uWrap`: 0 none (transparent), 1 tile, 2 reflect. */
+    private const val EDGE = """
+uniform float uWrap;
+vec4 tapEdge(vec2 uv) {
+  vec2 w = uv;
+  if (uWrap > 1.5) {
+    w = 1.0 - abs(mod(uv, 2.0) - 1.0);
+  } else if (uWrap > 0.5) {
+    w = fract(uv);
+  }
+  vec4 c = texture2D(uTex, clamp(w, 0.0, 1.0));
+  if (uWrap < 0.5) {
+    vec2 inside = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+    c.a *= inside.x * inside.y;
+  }
+  return c;
+}
+"""
+
+    /**
+     * Barrel (positive uK) or pincushion (negative) lens distortion. Corners stay put at zoom 1;
+     * uFringe pulls red and blue apart toward the edges like a cheap lens.
+     */
+    const val FISHEYE = HEADER + EDGE + """
+uniform vec2 uSize;
+uniform vec2 uCenter;
+uniform float uK;
+uniform float uZoom;
+uniform float uFringe;
+void main() {
+  vec2 c = uCenter * uSize;
+  vec2 d = vUv * uSize - c;
+  float r = length(d) / (0.5 * length(uSize));
+  float f = (1.0 - uK + uK * r * r) / uZoom;
+  vec4 g = tapEdge((c + d * f) / uSize);
+  if (uFringe > 0.0) {
+    float s = uFringe * r * r;
+    vec4 rr = tapEdge((c + d * f * (1.0 + s)) / uSize);
+    vec4 bb = tapEdge((c + d * f * (1.0 - s)) / uSize);
+    g = vec4(rr.r, g.g, bb.b, max(g.a, max(rr.a, bb.a)));
+  }
+  gl_FragColor = g;
+}
+"""
+
+    /**
+     * Squeezes the picture toward the centre line (uPow < 1) or stretches it out (uPow > 1) along
+     * one axis or both; the frame edges stay put. uAxis 0 horizontal, 1 vertical, 2 both.
+     */
+    const val SQUEEZE = HEADER + """
+uniform vec2 uCenter;
+uniform float uPow;
+uniform float uAxis;
+void main() {
+  vec2 c = clamp(uCenter, 0.001, 0.999);
+  vec2 d = vUv - c;
+  vec2 span = mix(c, 1.0 - c, step(0.0, d));
+  vec2 u = clamp(d / span, -1.0, 1.0);
+  vec2 src = c + sign(u) * pow(abs(u), vec2(uPow)) * span;
+  if (uAxis < 0.5) src.y = vUv.y;
+  else if (uAxis < 1.5) src.x = vUv.x;
+  gl_FragColor = texture2D(uTex, src);
+}
+"""
+
+    /** Bulge (positive uK) or pinch (negative) inside a circle of uRadius pixels, smooth at its rim. */
+    const val BULGE = HEADER + EDGE + """
+uniform vec2 uSize;
+uniform vec2 uCenter;
+uniform float uRadius;
+uniform float uK;
+void main() {
+  vec2 p = vUv * uSize;
+  vec2 c = uCenter * uSize;
+  vec2 d = p - c;
+  float r = length(d) / max(uRadius, 0.001);
+  vec2 src = p;
+  if (r < 1.0) {
+    float q = 1.0 - r * r;
+    src = c + d * (1.0 - uK * q * q);
+  }
+  gl_FragColor = tapEdge(src / uSize);
+}
+"""
+
+    /** Turns the picture by up to uAngle radians at the centre, easing to none at uRadius pixels. Positive turns clockwise. */
+    const val TWIRL = HEADER + EDGE + """
+uniform vec2 uSize;
+uniform vec2 uCenter;
+uniform float uRadius;
+uniform float uAngle;
+void main() {
+  vec2 p = vUv * uSize;
+  vec2 c = uCenter * uSize;
+  vec2 d = p - c;
+  float r = length(d) / max(uRadius, 0.001);
+  vec2 src = p;
+  if (r < 1.0) {
+    float t = 1.0 - r;
+    float a = uAngle * t * t;
+    float cs = cos(a);
+    float sn = sin(a);
+    src = c + vec2(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+  }
+  gl_FragColor = tapEdge(src / uSize);
+}
+"""
+
+    /**
+     * Waves travelling along uDir (a unit vector, y up), moving the picture across it by uHeight
+     * pixels. uPhase is in cycles and carries the wave's speed. uType 0 sine, 1 triangle, 2 square, 3 sawtooth.
+     */
+    const val WAVES = HEADER + EDGE + """
+uniform vec2 uSize;
+uniform vec2 uDir;
+uniform float uHeight;
+uniform float uWidth;
+uniform float uPhase;
+uniform float uType;
+float wave(float x) {
+  if (uType < 0.5) return sin(x * 6.2831853);
+  if (uType < 1.5) return 1.0 - 4.0 * abs(fract(x + 0.25) - 0.5);
+  if (uType < 2.5) return fract(x) < 0.5 ? 1.0 : -1.0;
+  return 2.0 * fract(x + 0.5) - 1.0;
+}
+void main() {
+  vec2 p = vUv * uSize;
+  vec2 n = vec2(-uDir.y, uDir.x);
+  float x = dot(p - 0.5 * uSize, uDir) / max(uWidth, 1.0) - uPhase;
+  vec2 src = p - n * uHeight * wave(x);
+  gl_FragColor = tapEdge(src / uSize);
+}
+"""
+
+    /** Rings spreading out from uCenter, fading out toward uRadius pixels (0: no limit). */
+    const val RIPPLE = HEADER + EDGE + """
+uniform vec2 uSize;
+uniform vec2 uCenter;
+uniform float uHeight;
+uniform float uWidth;
+uniform float uRadius;
+uniform float uPhase;
+void main() {
+  vec2 p = vUv * uSize;
+  vec2 d = p - uCenter * uSize;
+  float r = length(d);
+  float fall = uRadius > 0.0 ? 1.0 - smoothstep(0.7, 1.0, r / uRadius) : 1.0;
+  // Calm at the very centre so the rings don't pinch it.
+  fall *= smoothstep(0.0, 0.5 * uWidth, r);
+  vec2 dir = r > 0.001 ? d / r : vec2(0.0);
+  float w = sin((r / max(uWidth, 1.0) - uPhase) * 6.2831853);
+  gl_FragColor = tapEdge((p - dir * uHeight * w * fall) / uSize);
+}
+"""
+
+    /**
+     * A circle of uRadius pixels around uCenter wiped away (made transparent), or with uInvert
+     * everything but the circle; uFeather softens the rim. Colour is untouched.
+     */
+    const val CIRCLE_WIPE = HEADER + """
+uniform vec2 uSize;
+uniform vec2 uCenter;
+uniform float uRadius;
+uniform float uFeather;
+uniform float uInvert;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  float r = length((vUv - uCenter) * uSize);
+  float keep = clamp((r - uRadius) / max(uFeather, 1.0) + 0.5, 0.0, 1.0);
+  if (uInvert > 0.5) keep = 1.0 - keep;
+  gl_FragColor = vec4(src.rgb, src.a * keep);
+}
+"""
+
+    /** Everything behind a straight edge (moving along uDir, y up) wiped away; uEdge is its distance from the frame centre in pixels. */
+    const val LINEAR_WIPE = HEADER + """
+uniform vec2 uSize;
+uniform vec2 uDir;
+uniform float uEdge;
+uniform float uFeather;
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  float s = dot((vUv - 0.5) * uSize, uDir);
+  float keep = clamp((s - uEdge) / max(uFeather, 1.0) + 0.5, 0.0, 1.0);
+  gl_FragColor = vec4(src.rgb, src.a * keep);
+}
+"""
+
+    /**
+     * Film scratches: up to 24 thin vertical lines that hold their place for a few changes, jitter
+     * and flicker, plus dust specks. uStep counts changes (time times rate); uTone 0 light, 1 dark, 2 both.
+     */
+    const val SCRATCHES = HEADER + HASH + """
+uniform vec2 uSize;
+uniform float uScale;
+uniform float uCount;
+uniform float uThickness;
+uniform float uOpacity;
+uniform float uTone;
+uniform float uStep;
+uniform float uWobble;
+uniform float uDust;
+uniform float uSeed;
+float toneOf(float h) {
+  if (uTone < 0.5) return 1.0;
+  if (uTone < 1.5) return -1.0;
+  return h < 0.5 ? 1.0 : -1.0;
+}
+void main() {
+  vec4 src = texture2D(uTex, vUv);
+  vec2 p = vUv * uSize;
+  float light = 0.0;
+  float dark = 0.0;
+  for (int i = 0; i < 24; i++) {
+    float fi = float(i);
+    if (fi >= uCount) break;
+    // A line keeps roughly the same place for about eight changes, then moves on.
+    float life = floor((uStep + hash(vec2(fi, uSeed)) * 8.0) / 8.0);
+    float x = hash(vec2(fi * 1.31 + uSeed, life)) * uSize.x;
+    x += (hash(vec2(fi + 0.5, uStep + uSeed)) - 0.5) * 6.0 * uScale;
+    x += sin(p.y / (uSize.y * (0.2 + 0.6 * hash(vec2(fi, life + 3.0)))) * 6.2831853 + fi) * uWobble * uScale;
+    // Some lines run the full height, others only part of it; each flickers.
+    float top = hash(vec2(fi + 7.0, life)) < 0.5 ? 0.0 : hash(vec2(fi + 9.0, life)) * 0.6;
+    float len = 0.4 + 0.6 * hash(vec2(fi + 11.0, life));
+    float yn = 1.0 - vUv.y;
+    float span = step(top, yn) * step(yn, top + len);
+    float on = step(0.3, hash(vec2(fi + 13.0, uStep + uSeed)));
+    float strength = (0.5 + 0.5 * hash(vec2(fi + 17.0, uStep))) * (0.7 + 0.3 * sin(p.y * 0.031 / uScale + fi));
+    float w = max(uThickness * uScale, 0.5);
+    float line = 1.0 - smoothstep(0.0, w, abs(p.x - x));
+    float v = line * span * on * strength;
+    if (toneOf(hash(vec2(fi + 19.0, life))) > 0.0) light = max(light, v); else dark = max(dark, v);
+  }
+  if (uDust > 0.0) {
+    float cell = 48.0 * uScale;
+    vec2 id = floor(p / cell);
+    vec2 k = id + vec2(uStep * 13.7 + uSeed, uSeed * 3.3);
+    if (hash(k) < uDust * 0.04) {
+      vec2 at = (id + vec2(hash(k + 1.7), hash(k + 4.1))) * cell;
+      float rad = (0.8 + 2.2 * hash(k + 8.3)) * uScale;
+      float speck = 1.0 - smoothstep(rad - 0.75, rad + 0.75, length(p - at));
+      if (toneOf(hash(k + 2.9)) > 0.0) light = max(light, speck); else dark = max(dark, speck);
+    }
+  }
+  vec3 c = mix(src.rgb, vec3(1.0), light * uOpacity);
+  c = mix(c, vec3(0.0), dark * uOpacity);
+  gl_FragColor = vec4(c, src.a);
+}
+"""
+
+    /**
+     * Strips that slide sideways (uAxis 0: horizontal strips sliding left and right, 1: vertical
+     * strips sliding up and down) by up to uAmount pixels. Strip heights vary by uVar; uT is time
+     * times speed; uJumpy picks a new place each step instead of gliding. uSplit pulls red and blue
+     * apart along the slide.
+     */
+    const val SLICE_SHIFT = HEADER + HASH + EDGE + """
+uniform vec2 uSize;
+uniform float uAmount;
+uniform float uSlices;
+uniform float uVar;
+uniform float uT;
+uniform float uJumpy;
+uniform float uAxis;
+uniform float uSplit;
+uniform float uSeed;
+void main() {
+  float a = uAxis < 0.5 ? 1.0 - vUv.y : vUv.x;
+  float u = a * max(uSlices, 1.0);
+  float i = floor(u);
+  // Strip boundaries move by up to half a strip so the strips differ in height.
+  float b0 = i + (hash(vec2(i, uSeed)) - 0.5) * uVar;
+  float b1 = i + 1.0 + (hash(vec2(i + 1.0, uSeed)) - 0.5) * uVar;
+  if (u < b0) i -= 1.0;
+  else if (u >= b1) i += 1.0;
+  float s;
+  if (uJumpy > 0.5) {
+    s = hash(vec2(i + 0.37, floor(uT) + uSeed * 1.7)) * 2.0 - 1.0;
+  } else {
+    float t = uT + hash(vec2(i, uSeed + 5.0)) * 10.0;
+    float k = floor(t);
+    float f = fract(t);
+    f = f * f * (3.0 - 2.0 * f);
+    s = mix(hash(vec2(i, k + uSeed)), hash(vec2(i, k + 1.0 + uSeed)), f) * 2.0 - 1.0;
+  }
+  // Not every strip moves as far.
+  s *= 0.25 + 0.75 * hash(vec2(i + 3.3, uSeed));
+  vec2 along = uAxis < 0.5 ? vec2(1.0 / uSize.x, 0.0) : vec2(0.0, 1.0 / uSize.y);
+  vec2 uv = vUv - along * s * uAmount;
+  vec4 c = tapEdge(uv);
+  if (uSplit > 0.0) {
+    vec4 r = tapEdge(uv - along * s * uSplit);
+    vec4 b = tapEdge(uv + along * s * uSplit);
+    c = vec4(r.r, c.g, b.b, max(c.a, max(r.a, b.a)));
+  }
+  gl_FragColor = c;
+}
+"""
+
+    // endregion
+
     /** Every fragment shader, for offline validation. */
     val all: Map<String, String>
         get() = mapOf(
@@ -917,5 +1221,7 @@ void main() {
             "warp" to WARP, "lens_blur" to LENS_BLUR, "glow_prep" to GLOW_PREP, "film_glow_combine" to FILM_GLOW_COMBINE,
             "detail_sharpen" to DETAIL_SHARPEN, "unsharp" to UNSHARP, "brightness_contrast" to BRIGHTNESS_CONTRAST, "exposure" to EXPOSURE,
             "look" to LOOK, "diffuse_prep" to DIFFUSE_PREP, "diffuse_combine" to DIFFUSE_COMBINE, "haze" to HAZE, "edge_soft" to EDGE_SOFT,
+            "fisheye" to FISHEYE, "squeeze" to SQUEEZE, "bulge" to BULGE, "twirl" to TWIRL, "waves" to WAVES, "ripple" to RIPPLE,
+            "circle_wipe" to CIRCLE_WIPE, "linear_wipe" to LINEAR_WIPE, "scratches" to SCRATCHES, "slice_shift" to SLICE_SHIFT,
         )
 }

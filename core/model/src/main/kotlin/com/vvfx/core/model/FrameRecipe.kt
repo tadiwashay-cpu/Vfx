@@ -154,6 +154,28 @@ object FrameRecipes {
         return Retime.sourceTime(effect, localUs, clip.trimInUs, clip.speed).coerceIn(0, last)
     }
 
+    /**
+     * How far (clip time, microseconds) v_Twitch's Time channel pushes a clip with effect [stack]
+     * at clip-local [localUs]; 0 without a Twitch whose Time is on.
+     */
+    fun timePush(stack: List<Effect>?, localUs: Long, fps: Double): Long =
+        stack?.sumOf { MotionFx.twitchTimeOffsetUs(it, localUs, fps) } ?: 0L
+
+    private fun timeTwitched(stack: List<Effect>?, localUs: Long): Boolean =
+        stack?.any { MotionFx.twitchTimeOn(it, localUs) } == true
+
+    /**
+     * Source time [m] shows at clip-local [localUs] pushed by [pushUs] (following its v_Retime
+     * curve if it has one). A push may reach past the trim into the rest of the file, but never
+     * past either end of it.
+     */
+    private fun pushedSource(m: MediaClip, localUs: Long, pushUs: Long): Long {
+        val at = (localUs + pushUs).coerceAtLeast(0)
+        retimedSource(m, at)?.let { return it }
+        val last = (m.sourceDurationUs - 33_333L).coerceAtLeast(0)
+        return (m.trimInUs + Speed.sourceSpan(at, m.speed)).coerceIn(0, last)
+    }
+
     /** Pixel size a composition's frame is described at, for fitting it into a canvas (it fills it). */
     private const val COMP_SHORT_SIDE = 1080
 
@@ -164,7 +186,20 @@ object FrameRecipes {
     fun build(project: Project, timelineUs: Long, forClip: Clip? = null): FrameRecipe =
         build(project, timelineUs, forClip, nested = false, prefix = "", depth = 0)
 
-    private fun build(project: Project, timelineUs: Long, forClip: Clip?, nested: Boolean, prefix: String, depth: Int): FrameRecipe {
+    /**
+     * [pushAdjustments] off: v_Twitch Time on adjustment layers is already applied (this is the
+     * frame under them at the pushed time). [decodeMain]: the renderer decodes the main clip itself.
+     */
+    private fun build(
+        project: Project,
+        timelineUs: Long,
+        forClip: Clip?,
+        nested: Boolean,
+        prefix: String,
+        depth: Int,
+        pushAdjustments: Boolean = true,
+        decodeMain: Boolean = false,
+    ): FrameRecipe {
         val clip = forClip ?: project.mainVisualAt(timelineUs)
         val media = clip as? MediaClip
         val compClip = clip as? CompClip
@@ -179,11 +214,35 @@ object FrameRecipes {
             val view = Compositions.view(project, c.compId) ?: return null
             return build(view, c.compTime(atUs), null, nested = true, prefix = prefix + c.id + "/", depth = depth + 1)
         }
-        val adjustments = project.layers
+        val adjustmentClips = project.layers
             .filter { it.type == LayerType.EFFECT && !it.hidden }
             .mapNotNull { l -> (l.clipAt(timelineUs) as? EffectClip) }
+        val adjustments = adjustmentClips
             .map { AdjustmentDraw(it.grade, fx(it.effects, it.localTime(timelineUs))) }
             .filter { !it.grade.isIdentity || it.effects.isNotEmpty() }
+        fun textsAt(atUs: Long) = project.layers.asReversed()
+            .filter { it.type == LayerType.TEXT && !it.hidden }
+            .mapNotNull { l -> (l.clipAt(atUs) as? TextClip)?.let { l to it } }
+            .map { (l, t) ->
+                val tl = t.localTime(atUs)
+                TextDraw(
+                    t,
+                    Parenting.world(project, t, atUs),
+                    TextAnimator.evaluate(t, tl),
+                    motionSamples = if (l.motionBlur) MotionBlur.transformSamples(project, t, atUs) else emptyList(),
+                )
+            }
+        // v_Twitch Time on an adjustment layer pushes the video under it: the frame is the one
+        // from the pushed time, with the adjustment layers and text (drawn above them) from now.
+        // While Time is on the renderer decodes the main clip itself, so jumps don't switch sources.
+        if (pushAdjustments) {
+            val timed = adjustmentClips.filter { timeTwitched(it.effects, it.localTime(timelineUs)) }
+            if (timed.isNotEmpty()) {
+                val push = timed.sumOf { timePush(it.effects, it.localTime(timelineUs), fps) }
+                val under = build(project, (timelineUs + push).coerceAtLeast(0), forClip, nested, prefix, depth, pushAdjustments = false, decodeMain = true)
+                return under.copy(timelineUs = timelineUs, adjustments = adjustments, texts = textsAt(timelineUs))
+            }
+        }
         // Layers are listed top-first in the project, so overlays and text are drawn bottom-up.
         val overlays = project.layers.asReversed()
             .filter { it.type == LayerType.VIDEO && !it.isMain && !it.hidden }
@@ -191,11 +250,12 @@ object FrameRecipes {
             .mapNotNull { (l, c) ->
                 val cl = c.localTime(timelineUs)
                 val samples = if (l.motionBlur) MotionBlur.transformSamples(project, c, timelineUs) else emptyList()
+                val push = timePush(c.effectsOrNull, cl, fps)
                 when (c) {
                     is MediaClip -> OverlayDraw(
                         clipId = prefix + c.id,
                         uri = c.uri,
-                        sourceUs = retimedSource(c, cl) ?: c.sourceTime(timelineUs),
+                        sourceUs = if (push != 0L) pushedSource(c, cl, push) else retimedSource(c, cl) ?: c.sourceTime(timelineUs),
                         width = c.width,
                         height = c.height,
                         transform = Parenting.world(project, c, timelineUs),
@@ -206,11 +266,11 @@ object FrameRecipes {
                         motionSamples = samples,
                         frameBlend = Retime.effectOf(c)?.let(Retime::blendOf) ?: if (c.isRetimed) l.frameBlend else FrameBlend.OFF,
                     )
-                    is CompClip -> compFrame(c, timelineUs)?.let { frame ->
+                    is CompClip -> compFrame(c, timelineUs + push)?.let { frame ->
                         OverlayDraw(
                             clipId = prefix + c.id,
                             uri = "",
-                            sourceUs = c.compTime(timelineUs),
+                            sourceUs = c.compTime(timelineUs + push),
                             width = compW,
                             height = compH,
                             transform = Parenting.world(project, c, timelineUs),
@@ -226,19 +286,9 @@ object FrameRecipes {
                 }
             }
             .filter { it.transform.opacity * it.fade > 0f && it.transform.scale > 0f }
-        val texts = project.layers.asReversed()
-            .filter { it.type == LayerType.TEXT && !it.hidden }
-            .mapNotNull { l -> (l.clipAt(timelineUs) as? TextClip)?.let { l to it } }
-            .map { (l, t) ->
-                val tl = t.localTime(timelineUs)
-                TextDraw(
-                    t,
-                    Parenting.world(project, t, timelineUs),
-                    TextAnimator.evaluate(t, tl),
-                    motionSamples = if (l.motionBlur) MotionBlur.transformSamples(project, t, timelineUs) else emptyList(),
-                )
-            }
+        val texts = textsAt(timelineUs)
         val fades = clip?.fades
+        val mainPush = timePush(clip?.effectsOrNull, local, fps)
         return FrameRecipe(
             timelineUs = timelineUs,
             clipId = clip?.let { prefix + it.id },
@@ -259,24 +309,28 @@ object FrameRecipes {
             canvas = project.canvas,
             mainBlend = media?.let { m ->
                 val retime = Retime.effectOf(m)
+                val mode = if (m.isRetimed) project.mainLayer.frameBlend else FrameBlend.OFF
                 when {
                     retime != null -> {
-                        val src = retimedSource(m, local)!!
+                        val at = (local + mainPush).coerceAtLeast(0)
+                        val src = retimedSource(m, at)!!
                         val frameUs = (1_000_000.0 / project.fps.coerceAtLeast(1)).toLong()
                         BlendSource(
                             prefix + m.id, m.uri, src, Retime.blendOf(retime), retimed = true,
                             shutter = retime.valueAt("motionBlur", local) / 100f,
-                            stepUs = kotlin.math.abs(retimedSource(m, local + frameUs)!! - src),
+                            stepUs = kotlin.math.abs(retimedSource(m, at + frameUs)!! - src),
                         )
                     }
-                    nested || (m.isRetimed && project.mainLayer.frameBlend != FrameBlend.OFF) -> {
-                        val mode = if (m.isRetimed) project.mainLayer.frameBlend else FrameBlend.OFF
+                    // v_Twitch Time picks the source frame, so the renderer draws the clip itself
+                    // the whole time Time is on (not only on pushed frames).
+                    decodeMain || timeTwitched(m.effects, local) ->
+                        BlendSource(prefix + m.id, m.uri, pushedSource(m, local, mainPush), mode, retimed = true)
+                    nested || (m.isRetimed && project.mainLayer.frameBlend != FrameBlend.OFF) ->
                         BlendSource(prefix + m.id, m.uri, m.sourceTime(m.startUs + local), mode)
-                    }
                     else -> null
                 }
             },
-            mainComp = compClip?.let { compFrame(it, it.startUs + local) },
+            mainComp = compClip?.let { compFrame(it, it.startUs + local + mainPush) },
             nested = nested,
             instanceKey = prefix,
         )
