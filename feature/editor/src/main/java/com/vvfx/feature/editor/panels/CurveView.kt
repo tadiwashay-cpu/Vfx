@@ -18,8 +18,9 @@ import kotlin.math.hypot
 
 /**
  * A curves editor: one curve per channel (master, red, green, blue) from black to white, with up
- * to [Looks.MAX_CURVE_POINTS] points between. Touch an empty spot to add a point and drag it;
- * drag a point to move it; long-press a point to remove it. Other channels show faintly behind.
+ * to [Looks.MAX_CURVE_POINTS] points between. Tap to add a point on the curve, drag a point to
+ * move it, long-press a point to remove it. A swipe that starts off the points scrolls the panel.
+ * Other channels show faintly behind.
  */
 class CurveView(context: Context) : View(context) {
     /** Called with the channel ("M", "R", "G", "B") and its points; final is true when the finger lifts. */
@@ -42,6 +43,7 @@ class CurveView(context: Context) : View(context) {
         if (dragging >= 0 && !moved) {
             val pts = points().toMutableList().apply { removeAt(dragging) }
             dragging = -1
+            moved = true // the lift that ends this press must not add a point back
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             set(channel, pts)
             onChange?.invoke(channel, pts, true)
@@ -127,51 +129,79 @@ class CurveView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
                 downX = event.x
                 downY = event.y
                 moved = false
                 val hit = points().indexOfFirst { (x, y) -> hypot(sx(x) - event.x, sy(y) - event.y) < 22 * density }
-                dragging = if (hit >= 0) {
+                dragging = hit
+                if (hit >= 0) {
+                    // A point is under the finger: the drag is ours, not the panel's scroll.
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-                    hit
-                } else if (points().size < Looks.MAX_CURVE_POINTS) {
-                    val pts = points() + (vx(event.x) to vy(event.y))
-                    set(channel, pts)
-                    moved = true
-                    points().indexOfFirst { abs(it.first - vx(event.x)) < 1e-6f }
-                } else {
-                    -1
+                    invalidate()
                 }
-                invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (dragging < 0) return true
                 if (!moved && hypot(event.x - downX, event.y - downY) > slop) {
                     moved = true
                     removeCallbacks(longPress)
                 }
-                if (!moved) return true
-                val pts = points().toMutableList()
-                // A point stays between its neighbours so the order (and the drag) is stable.
-                val lo = (pts.getOrNull(dragging - 1)?.first ?: 0f) + 0.02f
-                val hi = (pts.getOrNull(dragging + 1)?.first ?: 1f) - 0.02f
-                pts[dragging] = vx(event.x).coerceIn(lo, maxOf(lo, hi)) to vy(event.y)
-                curves[channel] = pts
-                invalidate()
-                onChange?.invoke(channel, pts, false)
+                if (dragging < 0 || !moved) return true
+                onChange?.invoke(channel, dragTo(event.x, event.y), false)
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                if (dragging >= 0 && moved) {
+                    onChange?.invoke(channel, dragTo(event.x, event.y), true)
+                } else if (dragging < 0 && !moved) {
+                    addPointAt(vx(event.x))
+                }
+                endTouch()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
                 if (dragging >= 0 && moved) onChange?.invoke(channel, points(), true)
-                dragging = -1
-                parent?.requestDisallowInterceptTouchEvent(false)
-                invalidate()
+                endTouch()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    /** Moves the dragged point under the finger at ([px], [py]) and returns the channel's points. */
+    private fun dragTo(px: Float, py: Float): List<Pair<Float, Float>> {
+        val pts = points().toMutableList()
+        // A point stays between its neighbours so the order (and the drag) is stable.
+        val lo = (pts.getOrNull(dragging - 1)?.first ?: 0f) + MIN_GAP
+        val hi = (pts.getOrNull(dragging + 1)?.first ?: 1f) - MIN_GAP
+        pts[dragging] = vx(px).coerceIn(lo, maxOf(lo, hi)) to vy(py)
+        curves[channel] = pts
+        invalidate()
+        return pts
+    }
+
+    /** A tap adds a point on the curve itself, so nothing changes until it is dragged. */
+    private fun addPointAt(x: Float) {
+        val pts = points()
+        if (pts.size >= Looks.MAX_CURVE_POINTS) return
+        if (x < MIN_GAP || x > 1 - MIN_GAP || pts.any { abs(it.first - x) < MIN_GAP }) return
+        val y = MonotoneCurve(pts)(x.toDouble()).toFloat().coerceIn(0f, 1f)
+        val next = pts + (x to y)
+        set(channel, next)
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        onChange?.invoke(channel, points(), true)
+    }
+
+    private fun endTouch() {
+        dragging = -1
+        parent?.requestDisallowInterceptTouchEvent(false)
+        invalidate()
+    }
+
+    private companion object {
+        const val MIN_GAP = 0.02f
     }
 }

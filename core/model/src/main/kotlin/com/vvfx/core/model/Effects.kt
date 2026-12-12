@@ -318,8 +318,6 @@ data class Effect(
     val keyframes: Map<String, List<Keyframe>> = emptyMap(),
     /** Set on a frame's resolved copy of a v_ warp effect: the transforms and gains to draw it with. Never saved. */
     @kotlinx.serialization.Transient val warp: WarpBake? = null,
-    /** Set on a frame's resolved copy of a v_Looks effect: its colour tools baked into a table. Never saved. */
-    @kotlinx.serialization.Transient val look: Looks.Bake? = null,
 ) {
     /** Static value of [key] (the value shown when it is not animated). */
     fun param(key: String): Float =
@@ -368,7 +366,6 @@ object EffectStack {
             val r = e.resolvedAt(localUs)
             when {
                 MotionFx.usesWarp(e.type) -> r.copy(warp = MotionFx.bake(e, localUs, fps, aspect))
-                e.type == EffectType.V_LOOKS -> r.copy(look = Looks.bake(r))
                 else -> r
             }
         }

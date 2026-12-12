@@ -18,6 +18,7 @@ import com.vvfx.core.model.Effect
 import com.vvfx.core.model.EffectType
 import com.vvfx.core.model.FrameBlend
 import com.vvfx.core.model.FrameRecipe
+import com.vvfx.core.model.Looks
 import com.vvfx.core.model.MotionFx
 import com.vvfx.core.model.OverlayDraw
 import com.vvfx.core.model.TextDraw
@@ -514,9 +515,10 @@ internal class FxRenderer(
                     cur = out
                 }
                 EffectType.V_LOOKS -> {
-                    val bake = node.look ?: continue
                     val mix = node.param("strength") / 100f
                     if (mix <= 0f) continue
+                    // Baked here on the GL thread (cached), never on the UI thread while a slider moves.
+                    val bake = Looks.bake(node) ?: continue
                     val tex = lookTexture(bake)
                     val out = reg()
                     steps += Step(Kind.LOOK, intArrayOf(cur), out) { p, _ ->

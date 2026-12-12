@@ -30,7 +30,7 @@ class FxTile(context: Context, label: String) : LinearLayout(context) {
     }
 
     private val name = TextView(context).apply {
-        text = label
+        text = breakable(label)
         textSize = 12f
         setTextColor(VvfxColors.TEXT_PRIMARY)
         gravity = Gravity.CENTER_HORIZONTAL
@@ -51,9 +51,12 @@ class FxTile(context: Context, label: String) : LinearLayout(context) {
     }
 
     fun setLabel(label: String) {
-        name.text = label
+        name.text = breakable(label)
         contentDescription = label
     }
+
+    /** Tiles in a row line up by their pictures, whatever the length of their names. */
+    override fun getBaseline(): Int = -1
 
     fun show(bitmap: Bitmap?) {
         if (bitmap != null) image.setImageBitmap(bitmap)
@@ -61,5 +64,8 @@ class FxTile(context: Context, label: String) : LinearLayout(context) {
 
     companion object {
         const val TILE_DP = 72
+
+        /** Lets a long name wrap between its words ("v_Edge|Softness") instead of mid-word. */
+        private fun breakable(label: String) = label.replace(Regex("(?<=[a-z])(?=[A-Z])"), "\u200B")
     }
 }

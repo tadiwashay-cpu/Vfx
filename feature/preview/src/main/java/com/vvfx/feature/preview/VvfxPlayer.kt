@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -144,16 +145,28 @@ class VvfxPlayer(context: Context) {
 
     fun attach(view: SurfaceView) {
         if (surfaceView === view) return
-        surfaceView?.let { mainPlayer.clearVideoSurfaceView(it) }
+        surfaceView?.let { detach(it) }
         surfaceView = view
         mainPlayer.setVideoSurfaceView(view)
+        view.holder.addCallback(surfaceResize)
         refreshFrame()
     }
 
     fun detach(view: SurfaceView) {
         if (surfaceView !== view) return
+        view.holder.removeCallback(surfaceResize)
         mainPlayer.clearVideoSurfaceView(view)
         surfaceView = null
+    }
+
+    /** A paused frame is drawn again at the new size when the preview resizes (a panel opens). */
+    private val surfaceResize = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+        override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            // Posted so the player has the new size before the frame is drawn again.
+            handler.post { refreshFrame() }
+        }
     }
 
     /** Applies a new project state. Media is reloaded only when clips or trims change. */
@@ -283,6 +296,10 @@ class VvfxPlayer(context: Context) {
         seekGeneration++
         if (mainPlayer.mediaItemCount > 0) {
             applySpeed(mainPlayer, mainMap, mainMap.segmentAtTimeline(live))
+            // ExoPlayer ignores a seek to the millisecond it is already at, so a paused redraw (an
+            // edit, a resize) would show nothing new. A seek 1 ms away first makes the real one
+            // count; both are queued before any decoding, so only the frame at [ms] is drawn.
+            if (!playing && mainPlayer.currentPosition == ms) mainPlayer.seekTo(if (ms > 0) ms - 1 else ms + 1)
             mainPlayer.seekTo(ms)
         }
         layerPlayers.values.forEach { seekLayer(it, live) }
