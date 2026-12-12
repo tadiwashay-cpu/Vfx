@@ -197,8 +197,16 @@ class VvfxPlayer(context: Context) {
             val pos = livePositionUs
             redraw = FrameRecipes.build(old, pos) != FrameRecipes.build(p, pos)
         }
-        if (redraw && !playing) refreshFrame()
+        if (redraw && !playing) {
+            refreshFrame()
+            // A burst of edits (a slider drag) can outrun the decoder and leave an older frame on
+            // screen: draw once more when the edits stop.
+            handler.removeCallbacks(settleRunnable)
+            handler.postDelayed(settleRunnable, SETTLE_MS)
+        }
     }
+
+    private val settleRunnable = Runnable { refreshFrame() }
 
     fun play() {
         val p = project ?: return
@@ -568,6 +576,8 @@ class VvfxPlayer(context: Context) {
         /** Silent black video (bundled asset, 10 s) played under pictures the renderer draws. */
         private const val CLOCK_URI = "asset:///vvfx_clock.mp4"
         private const val SEEK_INTERVAL_MS = 45L
+        /** Quiet time after the last edit before the settling redraw. */
+        private const val SETTLE_MS = 300L
         private const val DRIFT_CHECK_MS = 1000L
         private const val MAX_DRIFT_MS = 120L
         private const val END_TOLERANCE_US = 40_000L
