@@ -153,6 +153,7 @@ class EffectsPanel(
 
     private fun tileParams() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         marginEnd = dp(8)
+        gravity = Gravity.TOP // pictures line up when a name takes two lines
     }
 
     /** Import an .ffx, and the log of effects presets asked for that VVFX doesn't have yet. */

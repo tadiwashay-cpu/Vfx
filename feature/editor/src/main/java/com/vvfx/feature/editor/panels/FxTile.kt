@@ -55,9 +55,6 @@ class FxTile(context: Context, label: String) : LinearLayout(context) {
         contentDescription = label
     }
 
-    /** Tiles in a row line up by their pictures, whatever the length of their names. */
-    override fun getBaseline(): Int = -1
-
     fun show(bitmap: Bitmap?) {
         if (bitmap != null) image.setImageBitmap(bitmap)
     }
