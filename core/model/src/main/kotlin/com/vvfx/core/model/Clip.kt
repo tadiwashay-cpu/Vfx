@@ -135,6 +135,8 @@ data class TextClip(
     val animationIn: TextAnimation = TextAnimation.FADE,
     val animationOut: TextAnimation = TextAnimation.FADE,
     val parentId: String? = null,
+    /** Per-character animators, applied in order on top of the in and out animations. */
+    val animators: List<TextAnimatorDef> = emptyList(),
 ) : Clip {
     override val displayName: String get() = text.lineSequence().firstOrNull().orEmpty().ifBlank { "Text" }
     override fun withStart(startUs: Long): Clip = copy(startUs = startUs)
@@ -185,6 +187,7 @@ val Clip.transformOrNull: Transform?
         is TextClip -> transform
         is NullClip -> transform
         is CompClip -> transform
+        is ShapeClip -> transform
         else -> null
     }
 
@@ -194,6 +197,7 @@ fun Clip.withTransform(transform: Transform): Clip = when (this) {
     is TextClip -> copy(transform = transform)
     is NullClip -> copy(transform = transform)
     is CompClip -> copy(transform = transform)
+    is ShapeClip -> copy(transform = transform)
     else -> this
 }
 
@@ -203,6 +207,7 @@ val Clip.parentIdOrNull: String?
         is TextClip -> parentId
         is NullClip -> parentId
         is CompClip -> parentId
+        is ShapeClip -> parentId
         else -> null
     }
 
@@ -211,6 +216,7 @@ fun Clip.withParentId(parentId: String?): Clip = when (this) {
     is TextClip -> copy(parentId = parentId)
     is NullClip -> copy(parentId = parentId)
     is CompClip -> copy(parentId = parentId)
+    is ShapeClip -> copy(parentId = parentId)
     else -> this
 }
 
@@ -220,6 +226,7 @@ val Clip.gradeOrNull: ColorGrade?
         is MediaClip -> grade
         is EffectClip -> grade
         is CompClip -> grade
+        is ShapeClip -> grade
         else -> null
     }
 
@@ -228,6 +235,7 @@ fun Clip.withGrade(grade: ColorGrade): Clip = when (this) {
     is MediaClip -> copy(grade = grade)
     is EffectClip -> copy(grade = grade)
     is CompClip -> copy(grade = grade)
+    is ShapeClip -> copy(grade = grade)
     else -> this
 }
 
@@ -237,6 +245,7 @@ val Clip.effectsOrNull: List<Effect>?
         is MediaClip -> effects
         is EffectClip -> effects
         is CompClip -> effects
+        is ShapeClip -> effects
         else -> null
     }
 
@@ -245,6 +254,7 @@ fun Clip.withEffects(effects: List<Effect>): Clip = when (this) {
     is MediaClip -> copy(effects = effects)
     is EffectClip -> copy(effects = effects)
     is CompClip -> copy(effects = effects)
+    is ShapeClip -> copy(effects = effects)
     else -> this
 }
 
@@ -254,6 +264,7 @@ val Clip.masksOrNull: List<Mask>?
         is MediaClip -> masks
         is EffectClip -> masks
         is CompClip -> masks
+        is ShapeClip -> masks
         else -> null
     }
 
@@ -262,6 +273,7 @@ fun Clip.withMasks(masks: List<Mask>): Clip = when (this) {
     is MediaClip -> copy(masks = masks)
     is EffectClip -> copy(masks = masks)
     is CompClip -> copy(masks = masks)
+    is ShapeClip -> copy(masks = masks)
     else -> this
 }
 
@@ -276,7 +288,8 @@ val Clip.fades: Pair<Long, Long>
 
 /** Sorted distinct times (clip-local) of every keyframe on the clip: transform, effect parameters and masks. */
 fun Clip.keyframeTimes(): List<Long> =
-    ((transformOrNull?.keyframeTimes() ?: emptyList()) + EffectStack.keyframeTimes(effectsOrNull ?: emptyList()) + Masks.keyframeTimes(masksOrNull ?: emptyList()))
+    ((transformOrNull?.keyframeTimes() ?: emptyList()) + EffectStack.keyframeTimes(effectsOrNull ?: emptyList()) + Masks.keyframeTimes(masksOrNull ?: emptyList()) +
+        ClipContents.keyframeTimes(this))
         .distinct().sorted()
 
 /** Fade envelope for clips with fade in/out, evaluated at clip-local time. */
@@ -315,5 +328,51 @@ fun Clip.moveKeyframes(fromUs: Long, toUs: Long, toleranceUs: Long = AnimatableP
         val moved = Masks.moveKeys(masks, fromUs, to, toleranceUs)
         if (moved == null) blocked = true else out = out.withMasks(moved)
     }
+    out = ClipContents.mapAnimated(out, ::shift)
+    if (out is ShapeClip) {
+        val items = out.items.map { item ->
+            val keys = PathKeys.move(item.pathKeys, fromUs, to, toleranceUs)
+            if (keys == null) { blocked = true; item } else item.copy(pathKeys = keys)
+        }
+        out = out.copy(items = items)
+    }
     return if (blocked) null else out
+}
+
+/** Animated contents beyond transform, effects and masks: text animators and shape layer contents. */
+object ClipContents {
+    fun keyframeTimes(clip: Clip): List<Long> = when (clip) {
+        is TextClip -> TextAnimators.keyframeTimes(clip.animators)
+        is ShapeClip -> Shapes.keyframeTimes(clip.items)
+        else -> emptyList()
+    }
+
+    /** Applies [f] to every animated number of the contents (not to path keys). */
+    fun mapAnimated(clip: Clip, f: (AnimatableProperty) -> AnimatableProperty): Clip = when (clip) {
+        is TextClip -> clip.copy(animators = clip.animators.map { a -> a.copy(params = a.params.mapAnimated(f)) })
+        is ShapeClip -> clip.copy(
+            items = clip.items.map { item ->
+                item.copy(params = item.params.mapAnimated(f), ops = item.ops.map { op -> op.copy(params = op.params.mapAnimated(f)) })
+            },
+        )
+        else -> clip
+    }
+
+    fun shiftedAndClipped(clip: Clip, deltaUs: Long, durationUs: Long): Clip = when (clip) {
+        is TextClip -> clip.copy(animators = TextAnimators.shiftedAndClipped(clip.animators, deltaUs, durationUs))
+        is ShapeClip -> clip.copy(items = Shapes.shiftedAndClipped(clip.items, deltaUs, durationUs))
+        else -> clip
+    }
+
+    fun timeScaled(clip: Clip, factor: Double, durationUs: Long): Clip = when (clip) {
+        is TextClip -> clip.copy(animators = TextAnimators.timeScaled(clip.animators, factor, durationUs))
+        is ShapeClip -> clip.copy(items = Shapes.timeScaled(clip.items, factor, durationUs))
+        else -> clip
+    }
+
+    fun withFreshIds(clip: Clip, newId: () -> String): Clip = when (clip) {
+        is TextClip -> clip.copy(animators = TextAnimators.withFreshIds(clip.animators, newId))
+        is ShapeClip -> clip.copy(items = Shapes.withFreshIds(clip.items, newId))
+        else -> clip
+    }
 }

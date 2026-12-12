@@ -15,6 +15,7 @@ enum class LayerType(val label: String) {
     EFFECT("FX"),
     AUDIO("Audio"),
     NULL("Null"),
+    SHAPE("Shape"),
 }
 
 /** A named, coloured marker on the timeline ruler. */

@@ -1,5 +1,6 @@
 package com.vvfx.feature.effects.text
 
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -10,6 +11,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.vvfx.core.model.FontStyle
 import com.vvfx.core.model.TextAlign
+import com.vvfx.core.model.TextAnimators
 import com.vvfx.core.model.TextDraw
 
 /** Maps the project's font choices to system typefaces (no downloadable fonts required). */
@@ -123,6 +125,11 @@ class TextEngine {
             boxRect.set(-pad, -pad * 0.6f, layout.width + pad, layout.height + pad * 0.6f)
             canvas.drawRoundRect(boxRect, pad * 0.6f, pad * 0.6f, boxPaint)
         }
+        if (draw.clip.animators.any { it.enabled }) {
+            drawGlyphs(canvas, layout, draw, canvasW, canvasH, alpha)
+            canvas.restore()
+            return
+        }
         if (style.strokeWidth > 0f) {
             strokePaint.set(fillPaint)
             strokePaint.style = Paint.Style.STROKE
@@ -146,4 +153,101 @@ class TextEngine {
     }
 
     private fun layoutWith(draw: TextDraw, w: Int, h: Int, paint: TextPaint): StaticLayout = layout(draw, w, h, paint)
+
+    // region Per-character animators
+
+    private var clusterText: String? = null
+    private var clusterStarts = IntArray(0)
+    private val blurFilters = HashMap<Int, BlurMaskFilter>()
+
+    /** Where each user-perceived character starts, so emoji and accents stay whole. */
+    private fun clusters(text: String): IntArray {
+        if (text == clusterText) return clusterStarts
+        val it = android.icu.text.BreakIterator.getCharacterInstance()
+        it.setText(text)
+        val out = ArrayList<Int>()
+        var b = it.first()
+        while (b != android.icu.text.BreakIterator.DONE && b < text.length) {
+            out += b
+            b = it.next()
+        }
+        clusterText = text
+        clusterStarts = out.toIntArray()
+        return clusterStarts
+    }
+
+    /**
+     * Draws the laid-out text one character at a time, each moved, turned, scaled, faded,
+     * spaced, blurred and tinted by the clip's animators. Characters turn and scale around the
+     * middle of their baseline. The canvas is already in the text box's frame.
+     */
+    private fun drawGlyphs(canvas: Canvas, layout: StaticLayout, draw: TextDraw, canvasW: Int, canvasH: Int, alpha: Float) {
+        val style = draw.clip.style
+        val text = layout.text.toString()
+        if (text.isEmpty()) return
+        val starts = clusters(text)
+        val lineOf = IntArray(starts.size) { layout.getLineForOffset(starts[it]) }
+        val states = TextAnimators.evaluate(draw.clip.animators, text, starts, lineOf, draw.animatorUs)
+        val k = kotlin.math.min(canvasW, canvasH) / 1080f
+        // Tracking spreads each line out from its alignment point.
+        val spread = FloatArray(layout.lineCount)
+        for (i in starts.indices) spread[lineOf[i]] += states[i].tracking * k
+        val strokeOn = style.strokeWidth > 0f
+        if (strokeOn) {
+            strokePaint.set(fillPaint)
+            strokePaint.style = Paint.Style.STROKE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            strokePaint.strokeWidth = style.strokeWidth * fillPaint.textSize
+            strokePaint.clearShadowLayer()
+        }
+        fillPaint.style = Paint.Style.FILL
+        var line = -1
+        var shift = 0f
+        for (i in starts.indices) {
+            val g = states[i]
+            if (lineOf[i] != line) {
+                line = lineOf[i]
+                shift = when (style.align) {
+                    TextAlign.LEFT -> 0f
+                    TextAlign.CENTER -> -spread[line] / 2f
+                    TextAlign.RIGHT -> -spread[line]
+                }
+            }
+            val start = starts[i]
+            val end = if (i + 1 < starts.size) starts[i + 1] else text.length
+            val piece = text.substring(start, end)
+            val x = layout.getPrimaryHorizontal(start) + shift
+            shift += g.tracking * k
+            val a = (alpha * g.opacity).coerceIn(0f, 1f)
+            if (piece.isBlank() || a <= 0.002f || g.scale <= 0f) continue
+            val w = fillPaint.measureText(piece)
+            canvas.save()
+            canvas.translate(x + w / 2f + g.dx * k, layout.getLineBaseline(line) + g.dy * k)
+            if (g.rotationDeg != 0f) canvas.rotate(g.rotationDeg)
+            if (g.scale != 1f) canvas.scale(g.scale, g.scale)
+            val blur = (g.blur * k).toInt()
+            val filter = if (blur >= 1) blurFilters.getOrPut(blur) { BlurMaskFilter(blur.toFloat(), BlurMaskFilter.Blur.NORMAL) } else null
+            if (strokeOn) {
+                strokePaint.color = style.strokeColor
+                strokePaint.alpha = (Color.alpha(style.strokeColor) * a).toInt()
+                strokePaint.maskFilter = filter
+                canvas.drawText(piece, -w / 2f, 0f, strokePaint)
+            }
+            val color = if (g.colorMix > 0f) TextAnimators.mixColor(style.color, g.color, g.colorMix) else style.color
+            fillPaint.color = color
+            fillPaint.alpha = (Color.alpha(color) * a).toInt()
+            fillPaint.maskFilter = filter
+            if (style.shadow && filter == null) {
+                fillPaint.setShadowLayer(fillPaint.textSize * 0.08f, 0f, fillPaint.textSize * 0.04f, Color.argb((150 * a).toInt(), 0, 0, 0))
+            } else {
+                fillPaint.clearShadowLayer()
+            }
+            canvas.drawText(piece, -w / 2f, 0f, fillPaint)
+            canvas.restore()
+        }
+        fillPaint.maskFilter = null
+        strokePaint.maskFilter = null
+    }
+
+    // endregion
 }

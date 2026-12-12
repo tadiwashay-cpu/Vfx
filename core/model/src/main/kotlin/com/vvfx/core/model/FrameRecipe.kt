@@ -7,6 +7,8 @@ data class TextDraw(
     val animation: TextFrameState,
     /** World transforms across the shutter when the layer has motion blur and the text moves; else empty. */
     val motionSamples: List<TransformValues> = emptyList(),
+    /** Clip-local time for the text animators; 0 when none of them changes over time, so still text is drawn once. */
+    val animatorUs: Long = 0,
 )
 
 /**
@@ -50,6 +52,8 @@ data class OverlayDraw(
     val comp: FrameRecipe? = null,
     /** Masks in the clip's own frame, top first; empty shows the whole clip. */
     val masks: List<MaskDraw> = emptyList(),
+    /** Set for a shape layer: its contents, drawn in the layer frame instead of a video ([uri] is empty). */
+    val shape: ShapeDraw? = null,
 )
 
 /** Effects from an adjustment clip active at this frame. */
@@ -142,6 +146,7 @@ data class FrameRecipe(
                 if (o.masks.isNotEmpty()) append('m')
                 o.effects.forEach { append(it.type.ordinal).append(',') }
                 o.comp?.let { append('{').append(it.structureKey).append('}') }
+                if (o.shape != null) append('s')
                 append(';')
             }
             append('|')
@@ -238,6 +243,7 @@ object FrameRecipes {
                     Parenting.world(project, t, atUs),
                     TextAnimator.evaluate(t, tl),
                     motionSamples = if (l.motionBlur) MotionBlur.transformSamples(project, t, atUs) else emptyList(),
+                    animatorUs = if (t.animators.any { it.enabled && (it.isAnimated || it.wiggly) }) tl else 0L,
                 )
             }
         // v_Twitch Time on an adjustment layer pushes the video under it: the frame is the one
@@ -253,8 +259,8 @@ object FrameRecipes {
         }
         // Layers are listed top-first in the project, so overlays and text are drawn bottom-up.
         val overlays = project.layers.asReversed()
-            .filter { it.type == LayerType.VIDEO && !it.isMain && !it.hidden }
-            .mapNotNull { l -> l.clipAt(timelineUs)?.takeIf { it is MediaClip || it is CompClip }?.let { l to it } }
+            .filter { (it.type == LayerType.VIDEO && !it.isMain || it.type == LayerType.SHAPE) && !it.hidden }
+            .mapNotNull { l -> l.clipAt(timelineUs)?.takeIf { it is MediaClip || it is CompClip || it is ShapeClip }?.let { l to it } }
             .mapNotNull { (l, c) ->
                 val cl = c.localTime(timelineUs)
                 val samples = if (l.motionBlur) MotionBlur.transformSamples(project, c, timelineUs) else emptyList()
@@ -292,6 +298,21 @@ object FrameRecipes {
                             masks = Masks.resolve(c.masks, cl),
                         )
                     }
+                    is ShapeClip -> OverlayDraw(
+                        clipId = prefix + c.id,
+                        uri = "",
+                        sourceUs = cl,
+                        width = compW,
+                        height = compH,
+                        transform = Parenting.world(project, c, timelineUs),
+                        fade = 1f,
+                        blend = c.blendMode,
+                        grade = c.grade,
+                        effects = fx(c.effects, cl),
+                        motionSamples = samples,
+                        masks = Masks.resolve(c.masks, cl),
+                        shape = Shapes.resolve(c, cl, compW.toFloat(), compH.toFloat()),
+                    )
                     else -> null
                 }
             }

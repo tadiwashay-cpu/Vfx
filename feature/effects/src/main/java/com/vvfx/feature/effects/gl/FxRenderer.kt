@@ -22,6 +22,7 @@ import com.vvfx.core.model.Looks
 import com.vvfx.core.model.MaskDraw
 import com.vvfx.core.model.MotionFx
 import com.vvfx.core.model.OverlayDraw
+import com.vvfx.core.model.ShapeDraw
 import com.vvfx.core.model.TextDraw
 import com.vvfx.core.model.TransformValues
 import com.vvfx.core.model.WarpBake
@@ -29,6 +30,7 @@ import com.vvfx.feature.effects.FrameRecipeProvider
 import com.vvfx.feature.effects.ScopeFrame
 import com.vvfx.feature.effects.ScopeTap
 import com.vvfx.feature.effects.lut.LutStore
+import com.vvfx.feature.effects.shape.ShapeRaster
 import com.vvfx.feature.effects.text.TextEngine
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -112,6 +114,9 @@ internal class FxRenderer(
     /** Text layers, per composition instance ("" is the top level). */
     private val textTextures = HashMap<String, OverlayTexture>()
     private val textLastUsed = HashMap<String, Long>()
+    /** Shape layers drawn to textures, by clip; redrawn only when their contents change. */
+    private val shapeTextures = HashMap<String, ShapeTexture>()
+    private val shapeRaster = ShapeRaster()
     private val decoders = HashMap<String, VideoFrameDecoder>() // clip id -> decoder
     private val blender = FrameBlender(useHdr)
     /** Texture ids for this frame's negative registers: register -1 is index 0. */
@@ -177,6 +182,8 @@ internal class FxRenderer(
             textTextures.values.forEach { it.release() }
             textTextures.clear()
             textLastUsed.clear()
+            shapeTextures.values.forEach { it.release() }
+            shapeTextures.clear()
             decoders.values.forEach { it.release() }
             decoders.clear()
             blender.release()
@@ -254,6 +261,7 @@ internal class FxRenderer(
             val t = o.transform
             val inverse = inverseRows(t, o.motionSamples)
             val made = when {
+                o.shape != null -> external(shapeTexture(o.clipId, o.shape!!))
                 o.comp != null -> compose(steps, o.comp!!, reg)
                 o.frameBlend != FrameBlend.OFF -> blendedFrame(steps, o.clipId, o.uri, o.sourceUs, o.frameBlend, o.width, o.height, reg)
                 else -> null
@@ -1093,6 +1101,9 @@ internal class FxRenderer(
         if (maskCache.isNotEmpty()) {
             maskCache.filter { frameCounter - it.value.lastUsed > IDLE_FRAMES }.keys.forEach { k -> maskCache.remove(k)?.target?.delete() }
         }
+        if (shapeTextures.isNotEmpty()) {
+            shapeTextures.filter { frameCounter - it.value.lastUsed > IDLE_FRAMES }.keys.forEach { k -> shapeTextures.remove(k)?.release() }
+        }
         if (textTextures.size > 1) {
             textLastUsed.filter { (k, used) -> k.isNotEmpty() && frameCounter - used > IDLE_FRAMES }.keys.forEach { k ->
                 textTextures.remove(k)?.release()
@@ -1119,6 +1130,13 @@ internal class FxRenderer(
             dummyTexture = tex[0]
         }
         return dummyTexture
+    }
+
+    private fun shapeTexture(clipId: String, shape: ShapeDraw): Int {
+        val t = shapeTextures[clipId]?.takeIf { it.width == width && it.height == height }
+            ?: ShapeTexture(width, height).also { shapeTextures.put(clipId, it)?.release() }
+        t.lastUsed = frameCounter
+        return t.update(shape, shapeRaster)
     }
 
     private fun overlayFor(instanceKey: String, texts: List<TextDraw>): Int {
@@ -1153,6 +1171,46 @@ internal class FxRenderer(
  * Frame-sized texture holding rasterised text. Re-rendered only when the visible text state
  * changes, so static titles cost one upload.
  */
+/** A shape layer drawn into a texture, the right way up for GL (row 0 at the bottom). */
+internal class ShapeTexture(val width: Int, val height: Int) {
+    private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private val canvas = Canvas(bitmap)
+    private val textureId: Int
+    private var last: ShapeDraw? = null
+    var lastUsed = 0L
+
+    init {
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        textureId = tex[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+    }
+
+    fun update(shape: ShapeDraw, raster: ShapeRaster): Int {
+        if (shape != last) {
+            bitmap.eraseColor(Color.TRANSPARENT)
+            canvas.save()
+            canvas.scale(1f, -1f, width / 2f, height / 2f)
+            raster.draw(canvas, shape, width, height)
+            canvas.restore()
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap)
+            last = shape
+        }
+        return textureId
+    }
+
+    fun release() {
+        GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+        bitmap.recycle()
+    }
+}
+
 internal class OverlayTexture(val width: Int, val height: Int) {
     private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(bitmap)
@@ -1176,7 +1234,7 @@ internal class OverlayTexture(val width: Int, val height: Int) {
     }
 
     fun update(texts: List<TextDraw>, engine: TextEngine): Int {
-        val key = texts.map { listOf(it.clip, it.transform, it.animation, it.motionSamples) }
+        val key = texts.map { listOf(it.clip, it.transform, it.animation, it.motionSamples, it.animatorUs) }
         if (key != lastKey) {
             bitmap.eraseColor(Color.TRANSPARENT)
             texts.forEach { draw ->

@@ -35,6 +35,7 @@ import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Project
 import com.vvfx.core.model.Retimed
 import com.vvfx.core.model.Speed
+import com.vvfx.core.model.ShapeClip
 import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TimelineEditor
@@ -470,6 +471,7 @@ class TimelineView @JvmOverloads constructor(
         is EffectClip -> VvfxColors.CLIP_EFFECT to VvfxColors.CLIP_EFFECT_EDGE
         is NullClip -> VvfxColors.CLIP_NULL to VvfxColors.CLIP_NULL_EDGE
         is CompClip -> VvfxColors.CLIP_COMP to VvfxColors.CLIP_COMP_EDGE
+        is ShapeClip -> VvfxColors.CLIP_SHAPE to VvfxColors.CLIP_SHAPE_EDGE
     }
 
     private fun drawClip(c: Canvas, layer: Layer, clip: Clip, r: RectF, alpha: Float, selected: Boolean) {
@@ -495,7 +497,7 @@ class TimelineView @JvmOverloads constructor(
             }
             is AudioClip -> drawWaveform(c, clip.uri, clip.trimInUs, clip.speed, r, r.top + dp(14f), r.bottom, edge, a)
             is CompClip -> drawCompStripes(c, r, edge, a)
-            is TextClip, is EffectClip, is NullClip -> Unit
+            is TextClip, is EffectClip, is NullClip, is ShapeClip -> Unit
         }
         drawFades(c, clip, r)
         c.restore()
@@ -1011,6 +1013,7 @@ class TimelineView @JvmOverloads constructor(
                 LayerType.TEXT -> VvfxColors.CLIP_TEXT_EDGE
                 LayerType.EFFECT -> VvfxColors.CLIP_EFFECT_EDGE
                 LayerType.NULL -> VvfxColors.CLIP_NULL_EDGE
+                LayerType.SHAPE -> VvfxColors.CLIP_SHAPE_EDGE
             }
             val typeIcon = when {
                 layer.locked -> UiR.drawable.ic_lock
@@ -1018,6 +1021,7 @@ class TimelineView @JvmOverloads constructor(
                 layer.type == LayerType.AUDIO -> UiR.drawable.ic_audio
                 layer.type == LayerType.TEXT -> UiR.drawable.ic_text
                 layer.type == LayerType.NULL -> UiR.drawable.ic_null
+                layer.type == LayerType.SHAPE -> UiR.drawable.ic_shape
                 else -> UiR.drawable.ic_effect
             }
             if (collapsed) {
@@ -1051,6 +1055,7 @@ class TimelineView @JvmOverloads constructor(
         LayerType.TEXT -> listOf(LayerSwitch.GRAPH, LayerSwitch.MOTION_BLUR, LayerSwitch.VISIBILITY)
         LayerType.EFFECT -> listOf(LayerSwitch.GRAPH, LayerSwitch.VISIBILITY)
         LayerType.NULL -> listOf(LayerSwitch.GRAPH)
+        LayerType.SHAPE -> listOf(LayerSwitch.GRAPH, LayerSwitch.MOTION_BLUR, LayerSwitch.VISIBILITY)
         LayerType.AUDIO -> listOf(LayerSwitch.VISIBILITY)
     }
 

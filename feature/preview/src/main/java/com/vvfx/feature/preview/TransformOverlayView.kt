@@ -17,6 +17,9 @@ import com.vvfx.core.model.CompClip
 import com.vvfx.core.model.EffectClip
 import com.vvfx.core.model.MaskPath
 import com.vvfx.core.model.MediaClip
+import com.vvfx.core.model.ShapeClip
+import com.vvfx.core.model.ShapeKind
+import com.vvfx.core.model.Shapes
 import com.vvfx.core.model.masksOrNull
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
@@ -66,7 +69,8 @@ class TransformOverlayView @JvmOverloads constructor(
     }
 
     /** The mask whose path is edited on the preview; [pen] while a new shape is drawn point by point. */
-    data class MaskEditing(val clipId: String, val maskId: String, val pen: Boolean)
+    /** A mask being edited, or with [shapeItem] the drawn path of a shape layer's item [maskId]. */
+    data class MaskEditing(val clipId: String, val maskId: String, val pen: Boolean, val shapeItem: Boolean = false)
 
     var listener: Listener? = null
 
@@ -155,16 +159,25 @@ class TransformOverlayView @JvmOverloads constructor(
         val p = project ?: return false
         val clip = p.clip(m.clipId) ?: return false
         if (!clip.contains(positionUs)) return false
-        val masks = clip.masksOrNull ?: return false
-        val mask = masks.firstOrNull { it.id == m.maskId } ?: return false
+        val local = (positionUs - clip.startUs).coerceIn(0, clip.durationUs)
         val box = when (clip) {
             // An adjustment layer's masks are in the frame itself.
             is EffectClip -> floatArrayOf(width / 2f, height / 2f, width.toFloat(), height.toFloat(), 0f)
+            // A shape layer's masks and paths are in its own frame, the size of the canvas.
+            is ShapeClip -> frameBox(Parenting.world(p, clip, positionUs))
             else -> boxOf(clip, Parenting.world(p, clip, positionUs))
         } ?: return false
-        val local = (positionUs - clip.startUs).coerceIn(0, clip.durationUs)
         maskOverlay.box = box
         maskOverlay.pen = m.pen
+        if (m.shapeItem) {
+            val items = (clip as? ShapeClip)?.items ?: return false
+            val item = items.firstOrNull { it.id == m.maskId } ?: return false
+            maskOverlay.others = items.filter { it.id != m.maskId && it.kind == ShapeKind.PATH }.mapNotNull { it.pathAt(local) }
+            maskOverlay.setPath(m.clipId + "/" + m.maskId, item.pathAt(local) ?: MaskPath(emptyList(), closed = false))
+            return true
+        }
+        val masks = clip.masksOrNull ?: return false
+        val mask = masks.firstOrNull { it.id == m.maskId } ?: return false
         maskOverlay.others = masks.filter { it.id != m.maskId }.map { it.pathAt(local) }
         maskOverlay.setPath(m.clipId + "/" + m.maskId, mask.pathAt(local))
         return true
@@ -178,7 +191,7 @@ class TransformOverlayView @JvmOverloads constructor(
         val clip = selectedClipId?.let(p::clip) ?: return null
         if (!clip.contains(positionUs)) return null
         return when (clip) {
-            is MediaClip, is TextClip, is NullClip, is CompClip -> Target(clip, Parenting.world(p, clip, positionUs))
+            is MediaClip, is TextClip, is NullClip, is CompClip, is ShapeClip -> Target(clip, Parenting.world(p, clip, positionUs))
             else -> null
         }
     }
@@ -206,9 +219,49 @@ class TransformOverlayView @JvmOverloads constructor(
                 floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, size, size, values.rotationDeg)
             }
             // A composition fills the canvas.
-            is CompClip -> floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, w * values.scale, h * values.scale, values.rotationDeg)
+            is CompClip -> frameBox(values)
+            is ShapeClip -> shapeBox(clip, values) ?: frameBox(values)
             else -> null
         }
+    }
+
+    /** The box of a layer whose frame is the canvas (a composition, or a shape layer's frame). */
+    private fun frameBox(values: TransformValues): FloatArray {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        return floatArrayOf(w / 2 + values.x * w, h / 2 + values.y * h, w * values.scale, h * values.scale, values.rotationDeg)
+    }
+
+    /** The box around what a shape layer draws at the playhead, placed by [values]; null when it draws nothing. */
+    private fun shapeBox(clip: ShapeClip, values: TransformValues): FloatArray? {
+        val p = project ?: return null
+        val (refW, refH) = p.canvas.sizeForShortSide(1080)
+        val local = (positionUs - clip.startUs).coerceIn(0, clip.durationUs)
+        val draw = Shapes.resolve(clip, local, refW.toFloat(), refH.toFloat())
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        draw.items.forEach { item ->
+            val pad = (item.stroke?.let { item.strokeWidth / 2f } ?: 0f)
+            item.polys.forEach { poly ->
+                for (i in 0 until poly.size) {
+                    minX = minOf(minX, poly.points[i * 2] - pad); maxX = maxOf(maxX, poly.points[i * 2] + pad)
+                    minY = minOf(minY, poly.points[i * 2 + 1] - pad); maxY = maxOf(maxY, poly.points[i * 2 + 1] + pad)
+                }
+            }
+        }
+        if (minX > maxX) return null
+        val k = minOf(width, height) / 1080f * values.scale
+        val cx = (minX + maxX) / 2f * k
+        val cy = (minY + maxY) / 2f * k
+        val a = Math.toRadians(values.rotationDeg.toDouble())
+        val w = width.toFloat()
+        val h = height.toFloat()
+        return floatArrayOf(
+            w / 2 + values.x * w + (cx * kotlin.math.cos(a) - cy * kotlin.math.sin(a)).toFloat(),
+            h / 2 + values.y * h + (cx * kotlin.math.sin(a) + cy * kotlin.math.cos(a)).toFloat(),
+            (maxX - minX) * k,
+            (maxY - minY) * k,
+            values.rotationDeg,
+        )
     }
 
     override fun onDraw(canvas: Canvas) {

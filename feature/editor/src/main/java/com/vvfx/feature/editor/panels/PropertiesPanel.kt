@@ -23,6 +23,7 @@ import com.vvfx.core.model.MotionBlurSettings
 import com.vvfx.core.model.NullClip
 import com.vvfx.core.model.Parenting
 import com.vvfx.core.model.Retimed
+import com.vvfx.core.model.ShapeClip
 import com.vvfx.core.model.Speed
 import com.vvfx.core.model.fades
 import com.vvfx.core.model.parentIdOrNull
@@ -65,6 +66,7 @@ class PropertiesPanel(
     /** Rebuild the controls only when the selected clip or its kind changes. */
     private var builtFor: String? = null
     private var updaters = mutableListOf<(EditorState, Clip?, Long) -> Unit>()
+    private val contents = ContentsSections(context, vm)
 
     init {
         scroll.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -87,6 +89,7 @@ class PropertiesPanel(
                 is AudioClip -> buildAudio(clip)
                 is EffectClip -> buildEffect(clip)
                 is NullClip -> buildNull(clip)
+                is ShapeClip -> buildShape(clip)
             }
             scroll.scrollTo(0, 0)
         }
@@ -506,6 +509,7 @@ class PropertiesPanel(
             val mode = when (c) {
                 is MediaClip -> c.blendMode
                 is CompClip -> c.blendMode
+                is ShapeClip -> c.blendMode
                 else -> null
             }
             mode?.let { group.selectIndex(modes.indexOf(it)) }
@@ -521,6 +525,9 @@ class PropertiesPanel(
                     text = label
                     setIconResource(icon)
                     iconSize = dp(16)
+                    iconPadding = dp(6)
+                    maxLines = 1
+                    setPaddingRelative(dp(10), 0, dp(10), 0)
                     insetTop = 0
                     insetBottom = 0
                     setOnClickListener { action() }
@@ -531,8 +538,23 @@ class PropertiesPanel(
         add("Effects", UiR.drawable.ic_effect) { vm.select(clipId); vm.openPanel(PanelKind.EFFECTS) }
         add("Color", UiR.drawable.ic_color) { vm.select(clipId); vm.openPanel(PanelKind.COLOR) }
         val kind = vm.project?.clip(clipId)
-        if (kind is EffectClip || kind is CompClip) add("Rename", UiR.drawable.ic_edit) { onRenameClip(clipId) }
+        if (kind is EffectClip || kind is CompClip || kind is ShapeClip) add("Rename", UiR.drawable.ic_edit) { onRenameClip(clipId) }
         content.addView(row.withMargins(top = dp(8)))
+    }
+
+    private fun buildShape(clip: ShapeClip) {
+        header(clip.displayName) { _, c ->
+            (c as? ShapeClip)?.let {
+                val n = it.items.size
+                "Shape layer · $n ${if (n == 1) "shape" else "shapes"} · ${TimeFormat.short(it.durationUs)}"
+            }.orEmpty()
+        }
+        shortcuts(clip.id)
+        contents.shapeContents(content, updaters, clip.id)
+        blendSection(clip.id)
+        transformSection(clip.id)
+        parentSection(clip.id)
+        masksSection(clip.id)
     }
 
     private fun buildNull(clip: NullClip) {
@@ -609,6 +631,7 @@ class PropertiesPanel(
         content.addView(context.sectionLabel("Animation out"))
         val (outRow, outGroup) = context.chipRow(anims.map { it.label }, 0) { vm.setTextAnimation(clip.id, false, anims[it]) }
         content.addView(outRow)
+        contents.textAnimators(content, updaters, clip.id)
 
         updaters += { _, c, _ ->
             (c as? TextClip)?.let { t ->

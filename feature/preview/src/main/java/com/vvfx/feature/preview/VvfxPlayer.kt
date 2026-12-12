@@ -164,8 +164,11 @@ class VvfxPlayer(context: Context) {
         override fun surfaceCreated(holder: SurfaceHolder) = Unit
         override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            // Posted so the player has the new size before the frame is drawn again.
+            // Posted so the player has the new size before the frame is drawn again; once more
+            // when the resizing stops, as a frame still in flight is drawn at the old size.
             handler.post { refreshFrame() }
+            handler.removeCallbacks(settleRunnable)
+            handler.postDelayed(settleRunnable, SETTLE_MS)
         }
     }
 

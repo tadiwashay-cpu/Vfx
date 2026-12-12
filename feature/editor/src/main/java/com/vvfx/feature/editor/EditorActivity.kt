@@ -46,6 +46,8 @@ import com.vvfx.core.model.PresetImport
 import com.vvfx.core.model.LayerType
 import com.vvfx.core.model.MediaClip
 import com.vvfx.core.model.NullClip
+import com.vvfx.core.model.ShapeClip
+import com.vvfx.core.model.ShapeKind
 import com.vvfx.core.model.TextClip
 import com.vvfx.core.model.TimeFormat
 import com.vvfx.core.model.TransformValues
@@ -380,6 +382,8 @@ class EditorActivity : AppCompatActivity() {
                 showTextEditor(id)
             }
         }
+        lateinit var shapeTool: View
+        shapeTool = tool(UiR.drawable.ic_shape, "Shape") { showShapeMenu(shapeTool) }
         gap()
         panelTools[PanelKind.EFFECTS] = tool(UiR.drawable.ic_effect, "Effects") { vm.openPanel(PanelKind.EFFECTS) }
         panelTools[PanelKind.COLOR] = tool(UiR.drawable.ic_color, "Color") { vm.openPanel(PanelKind.COLOR) }
@@ -625,6 +629,7 @@ class EditorActivity : AppCompatActivity() {
                 is AudioClip -> "Audio clip"
                 is EffectClip -> "Adjustment layer"
                 is NullClip -> "Null"
+                is ShapeClip -> "Shape layer"
             }
         }
 
@@ -715,7 +720,7 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun maskEditing(s: EditorState): TransformOverlayView.MaskEditing? =
-        s.maskId?.let { m -> s.selectedClipId?.let { TransformOverlayView.MaskEditing(it, m, s.maskPen) } }
+        s.maskId?.let { m -> s.selectedClipId?.let { TransformOverlayView.MaskEditing(it, m, s.maskPen, shapeItem = s.maskShapeItem) } }
 
     private fun onPosition(us: Long) {
         val s = vm.state.value
@@ -737,6 +742,18 @@ class EditorActivity : AppCompatActivity() {
 
     private fun launchMediaPicker() {
         pickMedia.launchOrSay(this, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+    }
+
+    /** Picks what the new shape layer starts with; a path is drawn on the preview. */
+    private fun showShapeMenu(anchor: View) {
+        val kinds = listOf(ShapeKind.RECTANGLE, ShapeKind.ELLIPSE, ShapeKind.POLYGON, ShapeKind.STAR, ShapeKind.PATH)
+        PopupMenu(this, anchor, Gravity.TOP).apply {
+            kinds.forEachIndexed { i, k -> menu.add(0, i, i, if (k == ShapeKind.PATH) "Pen" else k.label) }
+            setOnMenuItemClickListener { item ->
+                vm.addShape(kinds[item.itemId])
+                true
+            }
+        }.show()
     }
 
     private fun showLayerMenu(layerId: String) {

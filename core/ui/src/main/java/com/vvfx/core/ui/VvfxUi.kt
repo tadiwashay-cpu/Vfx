@@ -41,6 +41,7 @@ object VvfxColors {
     val CLIP_EFFECT = Color.parseColor("#3A2A0A")
     val CLIP_NULL = Color.parseColor("#26262B")
     val CLIP_COMP = Color.parseColor("#232848")
+    val CLIP_SHAPE = Color.parseColor("#3A2230")
 
     /** Brighter edge colors for the clip types, used for selection and waveform strokes. */
     val CLIP_VIDEO_EDGE = Color.parseColor("#3F8FB0")
@@ -49,6 +50,7 @@ object VvfxColors {
     val CLIP_EFFECT_EDGE = Color.parseColor("#D9A030")
     val CLIP_NULL_EDGE = Color.parseColor("#A8A8B0")
     val CLIP_COMP_EDGE = Color.parseColor("#7C88E6")
+    val CLIP_SHAPE_EDGE = Color.parseColor("#E0708F")
 
     fun withAlpha(color: Int, alpha: Float): Int =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))

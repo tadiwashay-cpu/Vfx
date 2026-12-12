@@ -9,6 +9,14 @@ import androidx.lifecycle.viewModelScope
 import com.vvfx.core.model.parentIdOrNull
 import com.vvfx.core.model.moveKeyframes
 import com.vvfx.core.model.AnimatableProperty
+import com.vvfx.core.model.TextAnimators
+import com.vvfx.core.model.TextAnimatorDef
+import com.vvfx.core.model.Shapes
+import com.vvfx.core.model.ShapeOpType
+import com.vvfx.core.model.ShapeOp
+import com.vvfx.core.model.ShapeKind
+import com.vvfx.core.model.ShapeItem
+import com.vvfx.core.model.ShapeClip
 import com.vvfx.core.model.AudioClip
 import com.vvfx.core.model.ClipProperties
 import com.vvfx.core.model.KeyframeEase
@@ -128,6 +136,8 @@ data class EditorState(
     val maskId: String? = null,
     /** True while [maskId] is a new shape being drawn point by point with the pen. */
     val maskPen: Boolean = false,
+    /** True when [maskId] is not a mask but a drawn path item of the selected shape layer. */
+    val maskShapeItem: Boolean = false,
 ) {
     val selectedClip: Clip? get() = selectedClipId?.let { project?.clip(it) }
 
@@ -208,7 +218,10 @@ class EditorViewModel @Inject constructor(
         val view = views.last()
         val sel = selected?.takeIf { view.clip(it) != null }
         _state.update { st ->
-            val mask = st.maskId?.takeIf { id -> sel != null && view.clip(sel)?.masksOrNull?.any { it.id == id } == true }
+            val mask = st.maskId?.takeIf { id ->
+                val c = sel?.let(view::clip)
+                if (st.maskShapeItem) (c as? ShapeClip)?.items?.any { it.id == id } == true else c?.masksOrNull?.any { it.id == id } == true
+            }
             st.copy(
                 project = view,
                 root = root,
@@ -217,6 +230,7 @@ class EditorViewModel @Inject constructor(
                 selectedClipId = sel,
                 maskId = mask,
                 maskPen = st.maskPen && mask != null,
+                maskShapeItem = st.maskShapeItem && mask != null,
                 pickedClipIds = st.pickedClipIds.filterTo(HashSet()) { view.clip(it) != null },
                 pickedLayerIds = st.pickedLayerIds.filterTo(HashSet()) { view.layer(it) != null },
                 canUndo = h?.canUndo == true,
@@ -496,7 +510,7 @@ class EditorViewModel @Inject constructor(
     fun select(clipId: String?) {
         if (_state.value.selectedClipId == clipId) return
         if (_state.value.maskId != null) finishMaskEditing()
-        _state.update { it.copy(selectedClipId = clipId, maskId = null, maskPen = false) }
+        _state.update { it.copy(selectedClipId = clipId, maskId = null, maskPen = false, maskShapeItem = false) }
     }
 
     /**
@@ -647,6 +661,7 @@ class EditorViewModel @Inject constructor(
         when (c) {
             is MediaClip -> c.copy(blendMode = mode)
             is CompClip -> c.copy(blendMode = mode)
+            is ShapeClip -> c.copy(blendMode = mode)
             else -> c
         }
     }
@@ -1137,6 +1152,7 @@ class EditorViewModel @Inject constructor(
                 is EffectClip -> c.copy(name = n)
                 is NullClip -> c.copy(name = n)
                 is CompClip -> c.copy(name = n)
+                is ShapeClip -> c.copy(name = n)
                 else -> c
             }
         }
@@ -1212,6 +1228,202 @@ class EditorViewModel @Inject constructor(
 
     // endregion
 
+
+    // region Shape layers ------------------------------------------------------------------------------
+
+    /** Adds a shape layer holding one [kind] at the playhead. A path is drawn point by point on the preview. */
+    fun addShape(kind: ShapeKind) {
+        val p = project ?: return
+        val (start, dur) = defaultSpan(p)
+        val count = p.allClips.count { it is ShapeClip } + 1
+        val item = newShapeItem(kind, emptyList())
+        val clip = ShapeClip(Ids.new(), start, dur, name = "Shape $count", items = listOf(item))
+        pause()
+        edit(select = clip.id) { TimelineEditor.addClip(it, LayerType.SHAPE, clip) }
+        openPanel(PanelKind.PROPERTIES)
+        if (kind == ShapeKind.PATH) startShapePen(item.id)
+    }
+
+    private fun newShapeItem(kind: ShapeKind, existing: List<ShapeItem>): ShapeItem {
+        val item = Shapes.newItem(Ids.new(), kind, existing, color = SHAPE_COLORS[existing.size % SHAPE_COLORS.size])
+        // A drawn path starts empty and open; rectangles and the rest start filled.
+        return if (kind == ShapeKind.PATH) item.copy(path = MaskPath(emptyList(), closed = false), fill = false, stroke = true) else item
+    }
+
+    private fun startShapePen(itemId: String) {
+        _state.update { it.copy(maskId = itemId, maskPen = true, maskShapeItem = true) }
+        _messages.tryEmit("Tap the preview to add points. Tap the first point to close the shape, or the tick next to its name to leave it open.")
+    }
+
+    /** Adds [kind] on top of a shape layer's contents. */
+    fun addShapeItem(clipId: String, kind: ShapeKind) {
+        val c = project?.clip(clipId) as? ShapeClip ?: return
+        if (_state.value.maskId != null) finishMaskEditing()
+        val item = newShapeItem(kind, c.items)
+        pause()
+        editClip(clipId) { clip -> if (clip is ShapeClip) clip.copy(items = listOf(item) + clip.items) else clip }
+        if (kind == ShapeKind.PATH) startShapePen(item.id)
+    }
+
+    /** Shows a drawn path on the preview for editing (null stops). */
+    fun editShapePath(itemId: String?) {
+        val s = _state.value
+        if (s.maskId == itemId && s.maskShapeItem) return
+        if (s.maskId != null) finishMaskEditing()
+        if (itemId != null) pause()
+        _state.update { it.copy(maskId = itemId, maskPen = false, maskShapeItem = itemId != null) }
+    }
+
+    /** Opens or closes a drawn path, at every keyframe. */
+    fun setShapePathClosed(clipId: String, itemId: String, closed: Boolean) = updateShapeItem(clipId, itemId) { item ->
+        val n = item.path?.vertices?.size ?: 0
+        if (closed && n < 3) {
+            _messages.tryEmit("A closed path needs at least 3 points")
+            item
+        } else {
+            item.copy(
+                path = item.path?.copy(closed = closed),
+                pathKeys = item.pathKeys.map { it.copy(path = it.path.copy(closed = closed)) },
+            )
+        }
+    }
+
+    fun updateShapeItem(clipId: String, itemId: String, final: Boolean = true, block: (ShapeItem) -> ShapeItem) =
+        editClip(clipId, final) { c -> if (c is ShapeClip) c.copy(items = c.items.map { if (it.id == itemId) block(it) else it }) else c }
+
+    /** Edits a drawn path through the mask tools, which keep path keyframes the same way. */
+    private fun updateShapePath(clipId: String, itemId: String, final: Boolean = true, block: (Mask) -> Mask) =
+        updateShapeItem(clipId, itemId, final) { item ->
+            val m = block(Mask(item.id, item.name, item.path ?: MaskPath(emptyList(), closed = false), item.pathKeys))
+            item.copy(path = m.path, pathKeys = m.pathKeys)
+        }
+
+    fun setShapeParam(clipId: String, itemId: String, key: String, value: Float, final: Boolean) {
+        val c = project?.clip(clipId) ?: return
+        val local = localTime(c)
+        updateShapeItem(clipId, itemId, final) { it.withProperty(key, it.property(key).withValueAt(local, value)) }
+    }
+
+    fun toggleShapeParamKey(clipId: String, itemId: String, key: String) {
+        val c = project?.clip(clipId) ?: return
+        if (!playheadOver(c)) return
+        pause()
+        val local = localTime(c)
+        updateShapeItem(clipId, itemId) { it.withProperty(key, it.property(key).toggleKeyframe(local)) }
+    }
+
+    fun toggleShapePathKey(clipId: String, itemId: String) {
+        val c = project?.clip(clipId) ?: return
+        if (!playheadOver(c)) return
+        pause()
+        val local = localTime(c)
+        updateShapePath(clipId, itemId) { Masks.togglePathKey(it, local) }
+    }
+
+    fun deleteShapeItem(clipId: String, itemId: String) {
+        if (_state.value.maskId == itemId) _state.update { it.copy(maskId = null, maskPen = false, maskShapeItem = false) }
+        editClip(clipId) { c -> if (c is ShapeClip) c.copy(items = c.items.filter { it.id != itemId }) else c }
+    }
+
+    /** Puts a copy of an item just above it. */
+    fun duplicateShapeItem(clipId: String, itemId: String) = editClip(clipId) { c ->
+        if (c !is ShapeClip) return@editClip c
+        val i = c.items.indexOfFirst { it.id == itemId }
+        if (i < 0) return@editClip c
+        val src = c.items[i]
+        val copy = Shapes.withFreshIds(listOf(src), Ids::new).first().copy(name = Shapes.nextName(c.items, src.kind))
+        c.copy(items = c.items.toMutableList().apply { add(i, copy) })
+    }
+
+    /** Moves an item up (-1, drawn over more) or down (+1). */
+    fun moveShapeItem(clipId: String, itemId: String, delta: Int) = editClip(clipId) { c ->
+        if (c !is ShapeClip) return@editClip c
+        val list = c.items.toMutableList()
+        val i = list.indexOfFirst { it.id == itemId }
+        val j = i + delta
+        if (i < 0 || j !in list.indices) c else c.copy(items = list.apply { add(j, removeAt(i)) })
+    }
+
+    fun addShapeOp(clipId: String, itemId: String, type: ShapeOpType) =
+        updateShapeItem(clipId, itemId) { it.copy(ops = it.ops + Shapes.newOp(Ids.new(), type)) }
+
+    fun updateShapeOp(clipId: String, itemId: String, opId: String, final: Boolean = true, block: (ShapeOp) -> ShapeOp) =
+        updateShapeItem(clipId, itemId, final) { item -> item.copy(ops = item.ops.map { if (it.id == opId) block(it) else it }) }
+
+    fun setShapeOpParam(clipId: String, itemId: String, opId: String, key: String, value: Float, final: Boolean) {
+        val c = project?.clip(clipId) ?: return
+        val local = localTime(c)
+        updateShapeOp(clipId, itemId, opId, final) { it.withProperty(key, it.property(key).withValueAt(local, value)) }
+    }
+
+    fun toggleShapeOpKey(clipId: String, itemId: String, opId: String, key: String) {
+        val c = project?.clip(clipId) ?: return
+        if (!playheadOver(c)) return
+        pause()
+        val local = localTime(c)
+        updateShapeOp(clipId, itemId, opId) { it.withProperty(key, it.property(key).toggleKeyframe(local)) }
+    }
+
+    fun deleteShapeOp(clipId: String, itemId: String, opId: String) =
+        updateShapeItem(clipId, itemId) { item -> item.copy(ops = item.ops.filter { it.id != opId }) }
+
+    fun moveShapeOp(clipId: String, itemId: String, opId: String, delta: Int) = updateShapeItem(clipId, itemId) { item ->
+        val list = item.ops.toMutableList()
+        val i = list.indexOfFirst { it.id == opId }
+        val j = i + delta
+        if (i < 0 || j !in list.indices) item else item.copy(ops = list.apply { add(j, removeAt(i)) })
+    }
+
+    // endregion
+
+    // region Text animators ----------------------------------------------------------------------------
+
+    /** Adds an animator to a text clip: a preset, or an empty one to build up property by property. */
+    fun addTextAnimator(clipId: String, preset: TextAnimators.Preset?) {
+        val c = project?.clip(clipId) as? TextClip ?: return
+        val name = TextAnimators.nextName(c.animators)
+        val a = preset?.let { TextAnimators.preset(it, Ids.new(), name, c.durationUs, seed = c.animators.size + 1) }
+            ?: TextAnimatorDef(Ids.new(), name, props = listOf("opacity"), seed = c.animators.size + 1)
+        pause()
+        updateText(clipId) { it.copy(animators = it.animators + a) }
+    }
+
+    fun updateTextAnimator(clipId: String, animatorId: String, final: Boolean = true, block: (TextAnimatorDef) -> TextAnimatorDef) =
+        updateText(clipId, final) { t -> t.copy(animators = t.animators.map { if (it.id == animatorId) block(it) else it }) }
+
+    fun setTextAnimatorParam(clipId: String, animatorId: String, key: String, value: Float, final: Boolean) {
+        val c = project?.clip(clipId) ?: return
+        val local = localTime(c)
+        updateTextAnimator(clipId, animatorId, final) { it.withProperty(key, it.property(key).withValueAt(local, value)) }
+    }
+
+    fun toggleTextAnimatorKey(clipId: String, animatorId: String, key: String) {
+        val c = project?.clip(clipId) ?: return
+        if (!playheadOver(c)) return
+        pause()
+        val local = localTime(c)
+        updateTextAnimator(clipId, animatorId) { it.withProperty(key, it.property(key).toggleKeyframe(local)) }
+    }
+
+    /** Adds or removes one animated property (position, scale, ...) of an animator. */
+    fun toggleTextAnimatorProp(clipId: String, animatorId: String, key: String) = updateTextAnimator(clipId, animatorId) { a ->
+        if (key == TextAnimators.FILL) a.copy(fillColor = if (a.fillColor == null) 0xFFFFB020.toInt() else null)
+        else if (key in a.props) a.copy(props = a.props - key, params = a.params.copy(values = a.params.values - key, keys = a.params.keys - key))
+        else a.copy(props = a.props + key)
+    }
+
+    fun deleteTextAnimator(clipId: String, animatorId: String) =
+        updateText(clipId) { t -> t.copy(animators = t.animators.filter { it.id != animatorId }) }
+
+    fun moveTextAnimator(clipId: String, animatorId: String, delta: Int) = updateText(clipId) { t ->
+        val list = t.animators.toMutableList()
+        val i = list.indexOfFirst { it.id == animatorId }
+        val j = i + delta
+        if (i < 0 || j !in list.indices) t else t.copy(animators = list.apply { add(j, removeAt(i)) })
+    }
+
+    // endregion
+
     // region Masks -------------------------------------------------------------------------------------
 
     enum class MaskShape { RECTANGLE, ELLIPSE, PEN }
@@ -1228,7 +1440,7 @@ class EditorViewModel @Inject constructor(
         val c = p.clip(clipId) ?: return
         if (c.masksOrNull == null) return
         if (_state.value.maskId != null) finishMaskEditing()
-        val box = Masks.defaultBox(maskAspect(p, c))
+        val box = Masks.defaultBox(if (c is ShapeClip) p.canvas.aspect else maskAspect(p, c))
         val path = when (shape) {
             MaskShape.RECTANGLE -> Masks.rectangle(box[0], box[1], box[2], box[3])
             MaskShape.ELLIPSE -> Masks.ellipse(box[0], box[1], box[2], box[3])
@@ -1240,7 +1452,7 @@ class EditorViewModel @Inject constructor(
             val masks = clip.masksOrNull.orEmpty()
             clip.withMasks(masks + Mask(id, Masks.nextName(masks), path))
         }
-        _state.update { it.copy(maskId = id, maskPen = shape == MaskShape.PEN) }
+        _state.update { it.copy(maskId = id, maskPen = shape == MaskShape.PEN, maskShapeItem = false) }
         if (shape == MaskShape.PEN) _messages.tryEmit("Tap the preview to add points. Tap the first point to close the shape.")
     }
 
@@ -1249,7 +1461,7 @@ class EditorViewModel @Inject constructor(
         if (_state.value.maskId == maskId) return
         if (_state.value.maskId != null) finishMaskEditing()
         if (maskId != null) pause()
-        _state.update { it.copy(maskId = maskId, maskPen = false) }
+        _state.update { it.copy(maskId = maskId, maskPen = false, maskShapeItem = false) }
     }
 
     /** Stops editing on the preview. A pen shape is closed if it has enough points, else dropped. */
@@ -1257,6 +1469,15 @@ class EditorViewModel @Inject constructor(
         val s = _state.value
         val clipId = s.selectedClipId
         val maskId = s.maskId
+        if (s.maskShapeItem) {
+            if (s.maskPen && clipId != null && maskId != null) {
+                val item = (project?.clip(clipId) as? ShapeClip)?.items?.firstOrNull { it.id == maskId }
+                // Tapping the first point closed it already; finishing here leaves it open.
+                if (item != null && (item.path?.vertices?.size ?: 0) < 2) deleteShapeItem(clipId, maskId)
+            }
+            _state.update { it.copy(maskId = null, maskPen = false, maskShapeItem = false) }
+            return
+        }
         if (s.maskPen && clipId != null && maskId != null) {
             val mask = project?.clip(clipId)?.masksOrNull?.firstOrNull { it.id == maskId }
             if (mask != null) {
@@ -1277,17 +1498,33 @@ class EditorViewModel @Inject constructor(
     fun setMaskPath(clipId: String, maskId: String, path: MaskPath, final: Boolean) {
         val c = project?.clip(clipId) ?: return
         val local = localTime(c)
-        updateMask(clipId, maskId, final) { Masks.setPath(it, local, path) }
+        if (_state.value.maskShapeItem) updateShapePath(clipId, maskId, final) { Masks.setPath(it, local, path) }
+        else updateMask(clipId, maskId, final) { Masks.setPath(it, local, path) }
         if (final && path.closed && _state.value.maskPen) _state.update { it.copy(maskPen = false) }
     }
 
     fun insertMaskVertex(clipId: String, maskId: String, segment: Int, t: Float) {
         val c = project?.clip(clipId) ?: return
         val local = localTime(c)
-        updateMask(clipId, maskId) { Masks.insertVertex(it, local, segment, t) }
+        if (_state.value.maskShapeItem) updateShapePath(clipId, maskId) { Masks.insertVertex(it, local, segment, t) }
+        else updateMask(clipId, maskId) { Masks.insertVertex(it, local, segment, t) }
     }
 
     fun deleteMaskVertex(clipId: String, maskId: String, index: Int) {
+        if (_state.value.maskShapeItem) {
+            val item = (project?.clip(clipId) as? ShapeClip)?.items?.firstOrNull { it.id == maskId } ?: return
+            val path = item.path ?: return
+            // An open path can go down to two points; a closed one keeps three.
+            if (path.vertices.size <= (if (path.closed) 3 else 2)) {
+                _messages.tryEmit("A path keeps at least ${if (path.closed) 3 else 2} points")
+                return
+            }
+            updateShapePath(clipId, maskId) { m ->
+                val keep = { mp: MaskPath -> mp.withoutVertex(index) }
+                m.copy(path = keep(m.path), pathKeys = m.pathKeys.map { it.copy(path = keep(it.path)) })
+            }
+            return
+        }
         val before = project?.clip(clipId)?.masksOrNull?.firstOrNull { it.id == maskId } ?: return
         updateMask(clipId, maskId) { Masks.deleteVertex(it, index) }
         val after = project?.clip(clipId)?.masksOrNull?.firstOrNull { it.id == maskId }
@@ -1437,5 +1674,7 @@ class EditorViewModel @Inject constructor(
         private const val KEY_IMPORT_DONE = "importDone"
         private const val SAVE_DEBOUNCE_MS = 700L
         private const val DEFAULT_CLIP_US = 3_000_000L
+        /** Fills new shapes cycle through: white, amber, coral, sky, mint. */
+        private val SHAPE_COLORS = intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFB020.toInt(), 0xFFFF6B5A.toInt(), 0xFF5AB4FF.toInt(), 0xFF5AE0A8.toInt())
     }
 }
