@@ -10,4 +10,6 @@
     <string name="aspect_ratio">Frame</string>
     <string name="create_project">Create and open</string>
     <string name="frame_rate">Frame rate</string>
+    <string name="open_project_file">Open a .vfx project file</string>
+    <string name="open_in_vvfx">Open in VVFX</string>
 </resources>

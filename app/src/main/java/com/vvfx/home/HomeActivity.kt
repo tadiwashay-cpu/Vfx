@@ -8,8 +8,10 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.widget.PopupMenu
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -19,10 +21,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.vvfx.R
 import com.vvfx.core.model.ProjectSummary
+import com.vvfx.core.model.VfxFile
 import com.vvfx.core.ui.dp
 import com.vvfx.core.ui.pressScale
 import com.vvfx.feature.editor.EditorActivity
@@ -39,11 +43,33 @@ class HomeActivity : AppCompatActivity() {
     /** Videos shared to VVFX, waiting for their new project to be created. */
     private var pendingImport: ArrayList<Uri>? = null
 
+    /** The project whose .vfx is being saved, while the save picker is open. */
+    private var pendingSaveId: String? = null
+
+    /** The project whose media is being picked: id and name. */
+    private var relinkTarget: Pair<String, String>? = null
+
+    private lateinit var root: View
+
+    private val openVfx = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::openFile)
+    }
+    private val saveVfx = registerForActivityResult(ActivityResultContracts.CreateDocument(VfxFile.MIME)) { uri ->
+        val id = pendingSaveId
+        pendingSaveId = null
+        if (uri != null && id != null) vm.saveTo(id, uri)
+    }
+    private val pickMedia = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val target = relinkTarget
+        relinkTarget = null
+        if (target != null && uris.isNotEmpty()) vm.relink(target.first, target.second, uris)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_home)
 
-        val root = findViewById<View>(R.id.homeRoot)
+        root = findViewById(R.id.homeRoot)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.updatePadding(top = bars.top, bottom = bars.bottom)
@@ -67,6 +93,10 @@ class HomeActivity : AppCompatActivity() {
 
         newProject.pressScale()
         newProject.setOnClickListener { showNewProject() }
+        findViewById<View>(R.id.openFile).apply {
+            pressScale()
+            setOnClickListener { openVfx.launch(arrayOf("*/*")) }
+        }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -87,25 +117,48 @@ class HomeActivity : AppCompatActivity() {
                 launch {
                     vm.open.collect { id -> openEditor(id) }
                 }
+                launch {
+                    vm.fileUpdates.collect(::onFileEvent)
+                }
             }
         }
-        if (savedInstanceState == null) handleShare(intent)
-        else pendingImport = savedInstanceState.uris(KEY_PENDING)
+        if (savedInstanceState == null) handleIncoming(intent)
+        else {
+            pendingImport = savedInstanceState.uris(KEY_PENDING)
+            pendingSaveId = savedInstanceState.getString(KEY_SAVE)
+            val relinkId = savedInstanceState.getString(KEY_RELINK_ID)
+            if (relinkId != null) relinkTarget = relinkId to savedInstanceState.getString(KEY_RELINK_NAME).orEmpty()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShare(intent)
+        handleIncoming(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pendingImport?.let { outState.putParcelableArrayList(KEY_PENDING, it) }
+        pendingSaveId?.let { outState.putString(KEY_SAVE, it) }
+        relinkTarget?.let { (id, name) ->
+            outState.putString(KEY_RELINK_ID, id)
+            outState.putString(KEY_RELINK_NAME, name)
+        }
+    }
+
+    /** Videos shared from another app start a new project; a .vfx file opened or shared to VVFX is added as a project. */
+    private fun handleIncoming(intent: Intent?) {
+        intent ?: return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.let(vm::openFile)
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE ->
+                if (intent.type?.startsWith("video/") == true) handleShare(intent) else sharedUris(intent).firstOrNull()?.let(vm::openFile)
+        }
     }
 
     /** Videos shared from another app start a new project: same settings sheet, then the editor imports them. */
-    private fun handleShare(intent: Intent?) {
-        val uris = sharedUris(intent ?: return)
+    private fun handleShare(intent: Intent) {
+        val uris = sharedUris(intent)
         if (uris.isEmpty()) return
         pendingImport = ArrayList(uris)
         NewProjectSheet(this, vm.defaultName()) { name, canvas, fps -> vm.create(name, canvas, fps) }.apply {
@@ -152,12 +205,21 @@ class HomeActivity : AppCompatActivity() {
         PopupMenu(this, anchor).apply {
             menu.add(0, 0, 0, "Open")
             menu.add(0, 1, 1, "Rename")
-            menu.add(0, 2, 2, "Delete")
+            menu.add(0, 3, 2, "Send .vfx file")
+            menu.add(0, 4, 3, "Save .vfx file")
+            menu.add(0, 5, 4, "Find missing media")
+            menu.add(0, 2, 5, "Delete")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     0 -> startActivity(EditorActivity.intent(this@HomeActivity, project.id))
                     1 -> showRename(project)
                     2 -> confirmDelete(project)
+                    3 -> vm.share(project)
+                    4 -> {
+                        pendingSaveId = project.id
+                        saveVfx.launch(vm.fileName(project))
+                    }
+                    5 -> vm.checkMedia(project)
                 }
                 true
             }
@@ -193,7 +255,51 @@ class HomeActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun onFileEvent(e: HomeViewModel.FileEvent) {
+        when (e) {
+            is HomeViewModel.FileEvent.Message -> Snackbar.make(root, e.text, Snackbar.LENGTH_LONG).show()
+            is HomeViewModel.FileEvent.Share -> shareFile(e)
+            is HomeViewModel.FileEvent.NeedsMedia -> askForMedia(e)
+        }
+    }
+
+    private fun shareFile(e: HomeViewModel.FileEvent.Share) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", e.file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = VfxFile.MIME
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, e.file.name)
+            clipData = ClipData.newRawUri(e.file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, "Send \"${e.projectName}\""))
+    }
+
+    /** Lists the media a project is missing and lets the user pick the files; VVFX matches them by name. */
+    private fun askForMedia(e: HomeViewModel.FileEvent.NeedsMedia) {
+        val names = e.missing.take(MAX_LISTED).joinToString("\n") { "•  ${it.fileName}" } +
+            if (e.missing.size > MAX_LISTED) "\n•  and ${e.missing.size - MAX_LISTED} more" else ""
+        val title = when (e.linked) {
+            null -> if (e.missing.size == 1) "\"${e.name}\" needs 1 file" else "\"${e.name}\" needs ${e.missing.size} files"
+            else -> "Linked ${e.linked}. ${e.missing.size} still missing"
+        }
+        val body = (if (e.linked == null) "These files aren't on this phone yet. Pick them and VVFX matches them by name.\n\n" else "Pick the rest. A renamed file is matched by its length.\n\n") + names
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(body)
+            .setNegativeButton("Later", null)
+            .setPositiveButton("Pick files") { _, _ ->
+                relinkTarget = e.projectId to e.name
+                pickMedia.launch(arrayOf("video/*", "audio/*"))
+            }
+            .show()
+    }
+
     private companion object {
         const val KEY_PENDING = "pendingImport"
+        const val KEY_SAVE = "pendingSave"
+        const val KEY_RELINK_ID = "relinkId"
+        const val KEY_RELINK_NAME = "relinkName"
+        const val MAX_LISTED = 8
     }
 }

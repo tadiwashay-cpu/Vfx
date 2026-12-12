@@ -35,6 +35,11 @@ class LutStore private constructor(context: Context) {
     fun import(context: Context, uri: Uri, displayName: String): ImportedLut {
         val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
             ?: throw LutParseException("Could not read the file")
+        return importText(text, displayName)
+    }
+
+    /** Validates and stores `.cube` [text] as a new imported LUT. Throws [LutParseException] for invalid text. */
+    fun importText(text: String, displayName: String): ImportedLut {
         val lut = CubeLut.parse(text)
         if (lut.size > MAX_SIZE) throw LutParseException("LUTs larger than $MAX_SIZE³ are not supported")
         val id = Ids.new()
@@ -42,6 +47,10 @@ class LutStore private constructor(context: Context) {
         File(dir, "$id.name").writeText(displayName.removeSuffix(".cube").removeSuffix(".CUBE").ifBlank { lut.title.ifBlank { "LUT" } })
         return ImportedLut(LutRef.file(id), File(dir, "$id.name").readText())
     }
+
+    /** The `.cube` text of an imported LUT, or null for built-ins and LUTs whose file is gone. */
+    fun text(ref: String?): String? =
+        LutRef.fileIdOf(ref)?.let { id -> File(dir, "$id.cube").takeIf { it.exists() }?.readText() }
 
     fun imported(): List<ImportedLut> = dir.listFiles { f -> f.extension == "cube" }.orEmpty()
         .sortedBy { it.lastModified() }
